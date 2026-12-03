@@ -77,7 +77,15 @@ export interface RutentOrderStatus {
  */
 export interface RutentPort {
   quote(request: RutentQuoteRequest): Promise<RutentQuote[]>;
-  accept(quoteId: string): Promise<{ orderId: string }>;
+  /**
+   * Places the order for a quote. rutent must place at most one order per
+   * `idempotencyKey`: a repeat with the same key returns the first order, so
+   * a retry after a timeout never spends the account twice.
+   */
+  accept(
+    quoteId: string,
+    options: { idempotencyKey: string },
+  ): Promise<{ orderId: string }>;
   status(orderId: string): Promise<RutentOrderStatus>;
 }
 

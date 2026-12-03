@@ -24,14 +24,44 @@ export interface RouteClientOptions {
   corridors: RouteCorridor[];
 }
 
+/** What placing rutent's part needs. */
+export interface PlaceRutentPartOptions {
+  /** What is in the user's account for rutent's part, in atoms */
+  amountIn: string;
+  /**
+   * Makes the placement safe to retry: rutent places at most one order per
+   * key. Use the Swaps order's id, so a retry after a timeout can't place a
+   * second order from the same account.
+   */
+  idempotencyKey: string;
+  /** The time to judge a quote's validity by */
+  now?: Date;
+}
+
 const same = (a: RouteEndpoint, b: RouteEndpoint) =>
   a.medium === b.medium && a.asset === b.asset;
 
 const atoms = (value: string) => BigInt(value);
 
-function best(quotes: RutentQuote[]): RutentQuote | undefined {
+function positiveAtoms(name: string, value: string): bigint {
+  if (!/^\d+$/.test(value) || BigInt(value) === 0n) {
+    throw new BloqueConfigError(`${name} must be a positive integer of atoms`);
+  }
+  return BigInt(value);
+}
+
+/**
+ * The quote that delivers most among those spending no more than `available`.
+ * A quote asking for more (a gross-up, a minimum lot, rounding) would spend
+ * the user's other balance in the same account, so it never counts.
+ */
+function best(
+  quotes: RutentQuote[],
+  available: bigint,
+): RutentQuote | undefined {
   let top: RutentQuote | undefined;
   for (const q of quotes) {
+    if (atoms(q.amountIn) > available) continue;
     if (!top || atoms(q.amountOut) > atoms(top.amountOut)) top = q;
   }
   return top;
@@ -58,9 +88,13 @@ function holds(quote: RutentQuote, now: Date): boolean {
  * 2. Take `parts[0].rate` with the corridor's own Swaps client (`spei`, `pse`,
  *    `breb`, ...), so the value reaches `fromAccount`.
  * 3. When the Swaps order completes, call `placeRutentPart()` with what
- *    arrived. It accepts rutent's quote while it still holds, or quotes again.
- *    A new price at or above the one shown is placed; a worse one waits for
- *    the user (`needs_acceptance`), and the value stays in their account.
+ *    arrived and the Swaps order's id as `idempotencyKey`. It accepts rutent's
+ *    quote while it still holds for that amount, or quotes again. A new price
+ *    at or above the one shown is placed; a worse one waits for the user
+ *    (`needs_acceptance`, then `acceptRequote()`), and the value stays in
+ *    their account.
+ *
+ * No rutent order ever spends more than `amountIn`.
  *
  * @example
  * ```typescript
@@ -73,7 +107,10 @@ function holds(quote: RutentQuote, now: Date): boolean {
  *   toAccount: polygonAddress,
  * });
  * // ...take quote.parts[0] with bloque.swap.pse, then, once it completes:
- * const next = await route.placeRutentPart(quote, { amountIn: arrived });
+ * const next = await route.placeRutentPart(quote, {
+ *   amountIn: arrived,
+ *   idempotencyKey: swapsOrderId,
+ * });
  * ```
  */
 export class RouteClient {
@@ -97,11 +134,7 @@ export class RouteClient {
 
   /** One combined price for a transfer, across Swaps and rutent. */
   async quote(params: RouteQuoteParams): Promise<RouteQuote> {
-    if (!/^\d+$/.test(params.amountSrc) || atoms(params.amountSrc) === 0n) {
-      throw new BloqueConfigError(
-        'amountSrc must be a positive integer of atoms',
-      );
-    }
+    positiveAtoms('amountSrc', params.amountSrc);
     const corridor = this.corridorFor(params.from, params.to);
     if (!corridor) {
       throw new BloqueConfigError(
@@ -156,35 +189,80 @@ export class RouteClient {
    * Swaps order completes, or right away for a `rutent` corridor.
    *
    * @param route - The quote shown to the user
-   * @param options.amountIn - What is in the user's account for rutent's part, in atoms
-   * @param options.now - The time to judge the quote's validity by
    */
   async placeRutentPart(
     route: RouteQuote,
-    options: { amountIn: string; now?: Date },
+    options: PlaceRutentPartOptions,
   ): Promise<RouteContinuation> {
+    const part = this.rutentPartOf(route);
+    const available = positiveAtoms('amountIn', options.amountIn);
+    const now = options.now ?? new Date();
+
+    if (atoms(part.quote.amountIn) === available && holds(part.quote, now)) {
+      return this.place(part.quote, options.idempotencyKey);
+    }
+    return this.requote(route, part, available, options.idempotencyKey);
+  }
+
+  /**
+   * Places a new rutent quote the user accepted after `needs_acceptance`.
+   * If it no longer holds, it quotes again, and a price still below the one
+   * shown goes back to the user.
+   *
+   * @param route - The quote first shown to the user
+   * @param quote - The quote the user accepted
+   */
+  async acceptRequote(
+    route: RouteQuote,
+    quote: RutentQuote,
+    options: PlaceRutentPartOptions,
+  ): Promise<RouteContinuation> {
+    const part = this.rutentPartOf(route);
+    const available = positiveAtoms('amountIn', options.amountIn);
+    const now = options.now ?? new Date();
+    if (atoms(quote.amountIn) > available) {
+      throw new BloqueConfigError(
+        'This quote spends more than is in the account for this route',
+      );
+    }
+    if (holds(quote, now)) return this.place(quote, options.idempotencyKey);
+    return this.requote(route, part, available, options.idempotencyKey);
+  }
+
+  /** rutent's order status. Swaps' part is read from Swaps (`listOrders`). */
+  async rutentStatus(orderId: string): Promise<RutentOrderStatus> {
+    return this.rutent.status(orderId);
+  }
+
+  private rutentPartOf(route: RouteQuote): RutentRoutePart {
     const part = route.parts[route.parts.length - 1];
     if (part.owner !== 'rutent') {
       throw new BloqueConfigError('This route has no rutent part');
     }
-    const now = options.now ?? new Date();
+    return part;
+  }
 
-    if (part.quote.amountIn === options.amountIn && holds(part.quote, now)) {
-      return this.place(part.quote);
-    }
-
+  private async requote(
+    route: RouteQuote,
+    part: RutentRoutePart,
+    available: bigint,
+    idempotencyKey: string,
+  ): Promise<RouteContinuation> {
+    // No floor in the request: rutent drops every candidate below a floor,
+    // and a worse price must still reach the user to accept or not.
     const fresh = best(
       await this.rutent.quote({
         from: part.from,
         to: part.to,
-        amount: options.amountIn,
+        amount: available.toString(),
         fromAccount: route.fromAccount,
         toAccount: route.toAccount,
       }),
+      available,
     );
     if (!fresh) return { status: 'no_route' };
     if (atoms(fresh.amountOut) >= atoms(route.amountDst)) {
-      return this.place(fresh);
+      return this.place(fresh, idempotencyKey);
     }
     return {
       status: 'needs_acceptance',
@@ -193,18 +271,16 @@ export class RouteClient {
     };
   }
 
-  /** Places a new rutent quote the user accepted after `needs_acceptance`. */
-  async acceptRequote(quote: RutentQuote): Promise<RouteContinuation> {
-    return this.place(quote);
-  }
-
-  /** rutent's order status. Swaps' part is read from Swaps (`listOrders`). */
-  async rutentStatus(orderId: string): Promise<RutentOrderStatus> {
-    return this.rutent.status(orderId);
-  }
-
-  private async place(quote: RutentQuote): Promise<RouteContinuation> {
-    const { orderId } = await this.rutent.accept(quote.quoteId);
+  private async place(
+    quote: RutentQuote,
+    idempotencyKey: string,
+  ): Promise<RouteContinuation> {
+    if (!idempotencyKey) {
+      throw new BloqueConfigError('idempotencyKey is required');
+    }
+    const { orderId } = await this.rutent.accept(quote.quoteId, {
+      idempotencyKey,
+    });
     return { status: 'placed', rutentOrderId: orderId, quote };
   }
 
@@ -262,6 +338,7 @@ export class RouteClient {
         fromAccount: params.fromAccount,
         toAccount: params.toAccount,
       }),
+      atoms(amount),
     );
     if (!quote) {
       throw new BloqueConfigError(

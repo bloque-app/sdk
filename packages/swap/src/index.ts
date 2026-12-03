@@ -83,7 +83,10 @@ export type {
   PsePaymentArgs,
 } from './pse/types';
 export { calculateRateQuote } from './quote';
-export type { RouteClientOptions } from './route/route-client';
+export type {
+  PlaceRutentPartOptions,
+  RouteClientOptions,
+} from './route/route-client';
 export { RouteClient } from './route/route-client';
 export type {
   RouteContinuation,

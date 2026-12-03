@@ -66,18 +66,20 @@ function rutentQuote(patch: Partial<RutentQuote>): RutentQuote {
 function fakeRutent(answers: RutentQuote[][]) {
   const asked: RutentQuoteRequest[] = [];
   const accepted: string[] = [];
+  const keys: string[] = [];
   const port: RutentPort = {
     quote: async (request) => {
       asked.push(request);
       return answers.shift() ?? [];
     },
-    accept: async (quoteId) => {
+    accept: async (quoteId, { idempotencyKey }) => {
       accepted.push(quoteId);
+      keys.push(idempotencyKey);
       return { orderId: `order-${quoteId}` };
     },
     status: async (orderId) => ({ orderId, state: 'in_progress' }),
   };
-  return { port, asked, accepted };
+  return { port, asked, accepted, keys };
 }
 
 function client(answers: RutentQuote[][], rates: SwapRate[] = []) {
@@ -200,12 +202,20 @@ describe('RouteClient.quote', () => {
     await expect(
       client([[]], [rate('r1', onePct)]).route.quote(PARAMS),
     ).rejects.toThrow('rutent has no route');
+    // A rutent quote asking for more than Swaps delivers never prices the route
+    await expect(
+      client(
+        [[rutentQuote({ amountIn: '9900001', amountOut: '99000000' })]],
+        [rate('r1', onePct)],
+      ).route.quote(PARAMS),
+    ).rejects.toThrow('rutent has no route');
   });
 });
 
 describe('RouteClient.placeRutentPart', () => {
   const BEFORE = new Date('2026-12-01T00:04:00.000Z');
   const AFTER = new Date('2026-12-01T00:06:00.000Z');
+  const KEY = 'swaps-order-1';
 
   async function quoted(later: RutentQuote[][]) {
     const c = client([[rutentQuote({})], ...later], [rate('r1', onePct)]);
@@ -215,7 +225,8 @@ describe('RouteClient.placeRutentPart', () => {
   it('accepts the shown quote while it holds and the amount is as quoted', async () => {
     const { route, rutent, quote } = await quoted([]);
     const next = await route.placeRutentPart(quote, {
-      amountIn: '9900000',
+      amountIn: '09900000', // same atoms, written differently
+      idempotencyKey: KEY,
       now: BEFORE,
     });
     expect(next).toEqual({
@@ -224,6 +235,7 @@ describe('RouteClient.placeRutentPart', () => {
       quote: rutentQuote({}),
     });
     expect(rutent.asked).toHaveLength(1); // no second quote
+    expect(rutent.keys).toEqual([KEY]);
   });
 
   it('re-quotes once the quote expired, and places a price at least as good', async () => {
@@ -232,26 +244,66 @@ describe('RouteClient.placeRutentPart', () => {
     ]);
     const next = await route.placeRutentPart(quote, {
       amountIn: '9900000',
+      idempotencyKey: KEY,
       now: AFTER,
     });
     expect(next.status).toBe('placed');
     expect(rutent.accepted).toEqual(['q9']);
+    expect(rutent.keys).toEqual([KEY]);
+    // No floor: a worse price must still come back to offer the user
+    expect(rutent.asked[1].floor).toBeUndefined();
   });
 
   it('re-quotes for what actually arrived, even while the quote holds', async () => {
     const { route, rutent, quote } = await quoted([
       [rutentQuote({ quoteId: 'q3', amountIn: '9800000' })],
     ]);
-    await route.placeRutentPart(quote, { amountIn: '9800000', now: BEFORE });
+    await route.placeRutentPart(quote, {
+      amountIn: '9800000',
+      idempotencyKey: KEY,
+      now: BEFORE,
+    });
     expect(rutent.asked[1].amount).toBe('9800000');
     expect(rutent.asked[1].fromAccount).toBe(PARAMS.fromAccount);
   });
 
+  it('never takes a quote that spends more than arrived, however good', async () => {
+    const greedy = rutentQuote({
+      quoteId: 'greedy',
+      amountIn: '9900001',
+      amountOut: '99000000',
+    });
+    const fair = rutentQuote({ quoteId: 'fair', amountOut: '24000000' });
+    const { route, rutent, quote } = await quoted([[greedy, fair]]);
+    const next = await route.placeRutentPart(quote, {
+      amountIn: '9900000',
+      idempotencyKey: KEY,
+      now: AFTER,
+    });
+    expect(next.status).toBe('placed');
+    expect(rutent.accepted).toEqual(['fair']);
+
+    const only = await quoted([[greedy]]);
+    expect(
+      await only.route.placeRutentPart(only.quote, {
+        amountIn: '9900000',
+        idempotencyKey: KEY,
+        now: AFTER,
+      }),
+    ).toEqual({ status: 'no_route' });
+    expect(only.rutent.accepted).toEqual([]);
+  });
+
   it('a worse price waits for the user, and nothing is placed', async () => {
-    const worse = rutentQuote({ quoteId: 'q4', amountOut: '23900000' });
+    const worse = rutentQuote({
+      quoteId: 'q4',
+      amountOut: '23900000',
+      validUntil: '2026-12-01T00:20:00.000Z',
+    });
     const { route, rutent, quote } = await quoted([[worse]]);
     const next = await route.placeRutentPart(quote, {
       amountIn: '9900000',
+      idempotencyKey: KEY,
       now: AFTER,
     });
     expect(next).toEqual({
@@ -261,17 +313,71 @@ describe('RouteClient.placeRutentPart', () => {
     });
     expect(rutent.accepted).toEqual([]);
 
-    expect(await route.acceptRequote(worse)).toEqual({
-      status: 'placed',
-      rutentOrderId: 'order-q4',
-      quote: worse,
+    expect(
+      await route.acceptRequote(quote, worse, {
+        amountIn: '9900000',
+        idempotencyKey: KEY,
+        now: AFTER,
+      }),
+    ).toEqual({ status: 'placed', rutentOrderId: 'order-q4', quote: worse });
+    expect(rutent.keys).toEqual([KEY]);
+  });
+
+  it('an accepted requote that expired is quoted again before anything is placed', async () => {
+    const worse = rutentQuote({ quoteId: 'q4', amountOut: '23900000' }); // expired at 00:05
+    const worser = rutentQuote({ quoteId: 'q5', amountOut: '23800000' });
+    const { route, rutent, quote } = await quoted([[worser]]);
+    expect(
+      await route.acceptRequote(quote, worse, {
+        amountIn: '9900000',
+        idempotencyKey: KEY,
+        now: AFTER,
+      }),
+    ).toEqual({
+      status: 'needs_acceptance',
+      quote: worser,
+      shownAmountDst: '24000000',
     });
+    expect(rutent.accepted).toEqual([]);
+  });
+
+  it('refuses an accepted requote that spends more than arrived', async () => {
+    const { route, rutent, quote } = await quoted([]);
+    await expect(
+      route.acceptRequote(quote, rutentQuote({ amountIn: '9900001' }), {
+        amountIn: '9900000',
+        idempotencyKey: KEY,
+        now: BEFORE,
+      }),
+    ).rejects.toBeInstanceOf(BloqueConfigError);
+    expect(rutent.accepted).toEqual([]);
+  });
+
+  it('refuses a bad amountIn or a missing key with a config error', async () => {
+    const { route, rutent, quote } = await quoted([]);
+    for (const amountIn of ['', 'abc', '0', '-1']) {
+      await expect(
+        route.placeRutentPart(quote, { amountIn, idempotencyKey: KEY }),
+      ).rejects.toBeInstanceOf(BloqueConfigError);
+    }
+    await expect(
+      route.placeRutentPart(quote, {
+        amountIn: '9900000',
+        idempotencyKey: '',
+        now: BEFORE,
+      }),
+    ).rejects.toThrow('idempotencyKey');
+    expect(rutent.accepted).toEqual([]);
   });
 
   it('no route now leaves the value where it is', async () => {
     const { route, rutent, quote } = await quoted([[]]);
     expect(
-      await route.placeRutentPart(quote, { amountIn: '9900000', now: AFTER }),
+      await route.placeRutentPart(quote, {
+        amountIn: '9900000',
+        idempotencyKey: KEY,
+        now: AFTER,
+      }),
     ).toEqual({ status: 'no_route' });
     expect(rutent.accepted).toEqual([]);
   });
