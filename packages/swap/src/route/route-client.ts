@@ -30,8 +30,10 @@ export interface PlaceRutentPartOptions {
   amountIn: string;
   /**
    * Makes the placement safe to retry: rutent places at most one order per
-   * key. Use the Swaps order's id, so a retry after a timeout can't place a
-   * second order from the same account.
+   * key. Use the Swaps order's id. A retry that picks another quote (the
+   * first expired) is refused rather than placed, so check `rutentStatus()`
+   * before treating a failed placement as not placed. This client never
+   * retries `accept` itself.
    */
   idempotencyKey: string;
   /** The time to judge a quote's validity by */

@@ -79,10 +79,13 @@ export interface RutentPort {
   quote(request: RutentQuoteRequest): Promise<RutentQuote[]>;
   /**
    * Places the order for a quote. rutent must place at most one order per
-   * `idempotencyKey`: a repeat with the same key returns the first order, so
-   * a retry after a timeout never spends the account twice. It answers with
-   * the quote that order was placed on, which after a repeat may not be the
-   * one this call named.
+   * `idempotencyKey`: a repeat with the same key and quote returns the first
+   * order, and the same key with another quote is refused (throws). Either
+   * way a retry after a timeout never spends the account twice. It answers
+   * with the quote the order was placed on.
+   *
+   * rutent's order intake adds this key in its M4 (T-030-02); until then no
+   * real transport honours it, so never retry `accept` automatically.
    */
   accept(
     quoteId: string,
@@ -162,9 +165,8 @@ export type RouteContinuation =
       /** rutent's order, linked to the Swaps order by the caller's records */
       rutentOrderId: string;
       /**
-       * The quote the order was placed on. After a retry with the same key it
-       * is the first order's, which may differ from `requested`; read the
-       * order's terms with `rutentStatus()` then.
+       * The quote the order was placed on, as rutent reports it. It matches
+       * `requested`; after a repeat it names the first order's quote.
        */
       placedQuoteId: string;
       /** The quote this call asked rutent to place */

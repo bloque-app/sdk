@@ -75,10 +75,19 @@ function fakeRutent(answers: RutentQuote[][]) {
     accept: async (quoteId, { idempotencyKey }) => {
       accepted.push(quoteId);
       keys.push(idempotencyKey);
-      // A repeat key returns the first order, on the first order's quote
+      // rutent's rule (M4, T-030-02): same key and quote returns the first
+      // order; the same key with another quote is refused.
       const first = keys.indexOf(idempotencyKey);
-      const placedOn = first < keys.length - 1 ? accepted[first] : quoteId;
-      return { orderId: `order-${placedOn}`, quoteId: placedOn };
+      if (first < keys.length - 1) {
+        if (accepted[first] !== quoteId) {
+          accepted.pop();
+          keys.pop();
+          throw new Error('idempotency key used with another quote');
+        }
+        accepted.pop();
+        keys.pop();
+      }
+      return { orderId: `order-${quoteId}`, quoteId };
     },
     status: async (orderId) => ({ orderId, state: 'in_progress' }),
   };
@@ -379,7 +388,16 @@ describe('RouteClient.placeRutentPart', () => {
     expect(rutent.accepted).toEqual([]);
   });
 
-  it('a retry with the same key reports the order placed first, on its own quote', async () => {
+  it('a retry with the same key and quote gets the first order back', async () => {
+    const { route, rutent, quote } = await quoted([]);
+    const options = { amountIn: '9900000', idempotencyKey: KEY, now: BEFORE };
+    const first = await route.placeRutentPart(quote, options);
+    const retry = await route.placeRutentPart(quote, options);
+    expect(retry).toEqual(first);
+    expect(rutent.accepted).toEqual(['q1']); // one order
+  });
+
+  it('a retry that picks another quote is refused, never placed twice', async () => {
     const { route, rutent, quote } = await quoted([
       [rutentQuote({ quoteId: 'q7', amountOut: '24000002' })],
     ]);
@@ -388,19 +406,15 @@ describe('RouteClient.placeRutentPart', () => {
       idempotencyKey: KEY,
       now: BEFORE,
     });
-    // accept timed out on the caller's side; the retry finds the quote expired
-    const retry = await route.placeRutentPart(quote, {
-      amountIn: '9900000',
-      idempotencyKey: KEY,
-      now: AFTER,
-    });
-    expect(retry).toEqual({
-      status: 'placed',
-      rutentOrderId: 'order-q1',
-      placedQuoteId: 'q1',
-      requested: rutentQuote({ quoteId: 'q7', amountOut: '24000002' }),
-    });
-    expect(rutent.keys).toEqual([KEY, KEY]);
+    // the caller missed the answer; on retry the first quote has expired
+    await expect(
+      route.placeRutentPart(quote, {
+        amountIn: '9900000',
+        idempotencyKey: KEY,
+        now: AFTER,
+      }),
+    ).rejects.toThrow('another quote');
+    expect(rutent.accepted).toEqual(['q1']); // still one order
   });
 
   it('no route now leaves the value where it is', async () => {
