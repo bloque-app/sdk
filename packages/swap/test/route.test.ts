@@ -75,7 +75,10 @@ function fakeRutent(answers: RutentQuote[][]) {
     accept: async (quoteId, { idempotencyKey }) => {
       accepted.push(quoteId);
       keys.push(idempotencyKey);
-      return { orderId: `order-${quoteId}` };
+      // A repeat key returns the first order, on the first order's quote
+      const first = keys.indexOf(idempotencyKey);
+      const placedOn = first < keys.length - 1 ? accepted[first] : quoteId;
+      return { orderId: `order-${placedOn}`, quoteId: placedOn };
     },
     status: async (orderId) => ({ orderId, state: 'in_progress' }),
   };
@@ -232,7 +235,8 @@ describe('RouteClient.placeRutentPart', () => {
     expect(next).toEqual({
       status: 'placed',
       rutentOrderId: 'order-q1',
-      quote: rutentQuote({}),
+      placedQuoteId: 'q1',
+      requested: rutentQuote({}),
     });
     expect(rutent.asked).toHaveLength(1); // no second quote
     expect(rutent.keys).toEqual([KEY]);
@@ -319,7 +323,12 @@ describe('RouteClient.placeRutentPart', () => {
         idempotencyKey: KEY,
         now: AFTER,
       }),
-    ).toEqual({ status: 'placed', rutentOrderId: 'order-q4', quote: worse });
+    ).toEqual({
+      status: 'placed',
+      rutentOrderId: 'order-q4',
+      placedQuoteId: 'q4',
+      requested: worse,
+    });
     expect(rutent.keys).toEqual([KEY]);
   });
 
@@ -368,6 +377,30 @@ describe('RouteClient.placeRutentPart', () => {
       }),
     ).rejects.toThrow('idempotencyKey');
     expect(rutent.accepted).toEqual([]);
+  });
+
+  it('a retry with the same key reports the order placed first, on its own quote', async () => {
+    const { route, rutent, quote } = await quoted([
+      [rutentQuote({ quoteId: 'q7', amountOut: '24000002' })],
+    ]);
+    await route.placeRutentPart(quote, {
+      amountIn: '9900000',
+      idempotencyKey: KEY,
+      now: BEFORE,
+    });
+    // accept timed out on the caller's side; the retry finds the quote expired
+    const retry = await route.placeRutentPart(quote, {
+      amountIn: '9900000',
+      idempotencyKey: KEY,
+      now: AFTER,
+    });
+    expect(retry).toEqual({
+      status: 'placed',
+      rutentOrderId: 'order-q1',
+      placedQuoteId: 'q1',
+      requested: rutentQuote({ quoteId: 'q7', amountOut: '24000002' }),
+    });
+    expect(rutent.keys).toEqual([KEY, KEY]);
   });
 
   it('no route now leaves the value where it is', async () => {

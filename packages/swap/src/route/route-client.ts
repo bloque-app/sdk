@@ -278,10 +278,15 @@ export class RouteClient {
     if (!idempotencyKey) {
       throw new BloqueConfigError('idempotencyKey is required');
     }
-    const { orderId } = await this.rutent.accept(quote.quoteId, {
+    const placed = await this.rutent.accept(quote.quoteId, {
       idempotencyKey,
     });
-    return { status: 'placed', rutentOrderId: orderId, quote };
+    return {
+      status: 'placed',
+      rutentOrderId: placed.orderId,
+      placedQuoteId: placed.quoteId,
+      requested: quote,
+    };
   }
 
   private async swapsPart(
