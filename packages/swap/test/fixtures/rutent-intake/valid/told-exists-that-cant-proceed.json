@@ -1,0 +1,8 @@
+{
+  "told": "exists",
+  "order": "ord-26",
+  "status": {
+    "status": "cant_proceed",
+    "class": "no_route_for_amount"
+  }
+}

@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:rutent:intake:open-request",
+  "title": "Open request",
+  "description": "The body of intake's open call (T-030-15): an order request filed under the caller's own idempotency key, which is required (REQ-ORD-19). It names no caller: the transport takes the caller from its certificate and holds the key under the party it acts for, so one caller's keys say nothing of another's. The same body again under the same key opens nothing and is told the first order; another body under it is refused as conflicting, with nothing recorded.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "key",
+    "parties",
+    "origin_reserve",
+    "session",
+    "destination",
+    "route"
+  ],
+  "properties": {
+    "key": {
+      "description": "The caller's own idempotency key: provider-role's identifier, 128 characters at most. Core never draws one for the caller.",
+      "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+    },
+    "parties": {
+      "$ref": "urn:rutent:intake:common#/$defs/parties"
+    },
+    "origin_reserve": {
+      "description": "The reserve the value leaves from, where the holder's account is.",
+      "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+    },
+    "session": {
+      "description": "The user's session at the origin reserve, opened through policy: the reserve's yes is asked in it.",
+      "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+    },
+    "destination": {
+      "$ref": "urn:rutent:intake:common#/$defs/destination"
+    },
+    "route": {
+      "$ref": "urn:rutent:intake:common#/$defs/route_asked"
+    },
+    "inputs": {
+      "$ref": "urn:rutent:intake:common#/$defs/inputs"
+    },
+    "needs": {
+      "description": "The judgements the route's tuples need of a person; absent where it names none, never present and empty.",
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "urn:rutent:intake:common#/$defs/need"
+      }
+    }
+  }
+}

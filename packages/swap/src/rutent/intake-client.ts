@@ -1,0 +1,298 @@
+import { randomUUID } from 'node:crypto';
+import { BloqueConfigError } from '@bloque/sdk-core';
+import type {
+  RouteEndpoint,
+  RutentOrderState,
+  RutentOrderStatus,
+  RutentPort,
+  RutentQuote,
+  RutentQuoteRequest,
+} from '../route/types';
+import {
+  RutentMalformedRequestError,
+  RutentNotToldError,
+  RutentOrderWaitingError,
+  RutentProtocolError,
+  RutentRefusedError,
+  RutentSessionRefusedError,
+  RutentTransportError,
+  RutentUnavailableError,
+} from './errors';
+import { httpsTransport } from './https-transport';
+import type {
+  RutentCorridorConfig,
+  RutentIntakeOptions,
+  RutentTransport,
+} from './types';
+
+interface Digest {
+  algorithm: string;
+  value: string;
+}
+
+// biome-ignore lint/suspicious/noExplicitAny: answers are checked by tag below
+type Json = any;
+
+/** Refusal classes meaning "no route": the port answers with no quotes. */
+const NO_ROUTE = new Set(['no_route_for_amount', 'no_route_right_now']);
+
+const SEP = '|';
+
+const parseAsset = (asset: string) => {
+  const [id, decimals] = asset.split('/');
+  if (!id || decimals === undefined || !/^\d+$/.test(decimals)) {
+    throw new BloqueConfigError(`Asset "${asset}" must look like "COP/2"`);
+  }
+  return { id, decimals: Number(decimals) };
+};
+
+const same = (a: RouteEndpoint, b: RouteEndpoint) =>
+  a.medium === b.medium && a.asset === b.asset;
+
+function split(id: string, parts: number, what: string): string[] {
+  const out = id.split(SEP);
+  if (out.length !== parts || out.some((p) => !p)) {
+    throw new BloqueConfigError(`${what} "${id}" isn't one this client issued`);
+  }
+  return out;
+}
+
+/**
+ * `RutentPort` over rutent's intake contract 1.0.0 (mutual TLS, Node only).
+ *
+ * - `quote()`: `open_session`, `open` under a fresh key, `quote`. The quote's
+ *   id carries what `accept` needs: `key|order|algorithm|digest`. Opaque.
+ * - `accept()`: `accept` with the digest exactly as told. Safe to repeat.
+ *   The id it returns is `key|order`, so `status()` can `told` by key.
+ * - `status()`: `told` by key.
+ *
+ * The idempotency key of the port is not sent: in intake the key lives only in
+ * `open`, and the key made at `quote()` time anchors the order.
+ */
+export class RutentIntakeClient implements RutentPort {
+  private readonly send: RutentTransport;
+  private readonly corridors: RutentCorridorConfig[];
+  private readonly ttl: number;
+  private readonly retries: number;
+  private readonly newKey: () => string;
+  private readonly now: () => Date;
+
+  constructor(options: RutentIntakeOptions) {
+    this.send =
+      options.transport ??
+      (() => {
+        if (!options.cert || !options.key) {
+          throw new BloqueConfigError(
+            'cert and key are required: the client certificate names the caller',
+          );
+        }
+        return httpsTransport(options);
+      })();
+    this.corridors = options.corridors;
+    this.ttl = options.sessionTtlSeconds ?? 1800;
+    this.retries = options.retries ?? 2;
+    this.newKey = options.newKey ?? (() => `sdk-${randomUUID()}`);
+    this.now = options.now ?? (() => new Date());
+  }
+
+  async quote(request: RutentQuoteRequest): Promise<RutentQuote[]> {
+    const corridor = this.corridors.find(
+      (c) => same(c.from, request.from) && same(c.to, request.to),
+    );
+    if (!corridor) {
+      throw new BloqueConfigError(
+        `No rutent corridor configured for ${request.from.medium} to ${request.to.medium}`,
+      );
+    }
+    const key = this.newKey();
+    const session = `s.${key}`;
+
+    const until = new Date(this.now().getTime() + this.ttl * 1000);
+    const opened = await this.call('open_session', {
+      session,
+      account: request.fromAccount,
+      ...(corridor.holder ? { holder: corridor.holder } : {}),
+      until: until.toISOString(),
+    });
+    if (opened.answer === 'refused') {
+      throw new RutentSessionRefusedError(String(opened.why));
+    }
+    if (opened.answer !== 'opened') throw this.unexpected('open_session');
+
+    const route = {
+      from: this.endpoint(corridor.fromNode, corridor.from),
+      to: this.endpoint(corridor.toNode, corridor.to),
+      amount: request.amount,
+      objective: corridor.objective ?? { kind: 'lowest_total_cost' },
+      ...(request.floor ? { floor: request.floor } : {}),
+    };
+    const p = corridor.parties;
+    const open = await this.call('open', {
+      key,
+      parties: {
+        requester: p.requester,
+        beneficiary: p.beneficiary,
+        ...(p.settlementAccountAt
+          ? { settlement_account_at: p.settlementAccountAt }
+          : {}),
+        payer: p.payer,
+      },
+      origin_reserve: corridor.originReserve,
+      session,
+      destination: {
+        reserve: corridor.destinationReserve,
+        node: corridor.toNode,
+        account: request.toAccount,
+      },
+      route,
+      ...(corridor.inputs && Object.keys(corridor.inputs).length > 0
+        ? { inputs: corridor.inputs }
+        : {}),
+      ...(corridor.needs && corridor.needs.length > 0
+        ? { needs: corridor.needs }
+        : {}),
+    });
+    const order = this.existing(open, 'open');
+    if (!order) return [];
+
+    const shown = this.existing(
+      await this.call('quote', { order: order.order }),
+      'quote',
+    );
+    if (!shown) return [];
+    const status = shown.status;
+    if (status.status !== 'quoted') this.notQuoted(status);
+
+    const digest: Digest = status.digest;
+    const q = status.quote;
+    return [
+      {
+        quoteId: [key, shown.order, digest.algorithm, digest.value].join(SEP),
+        amountIn: q.amount,
+        amountOut: q.price.shown_out,
+        fee: q.price.difference,
+        // Absent where nothing bounds the quote: the session is the bound.
+        validUntil: status.valid_until ?? opened.expires_at,
+      },
+    ];
+  }
+
+  async accept(
+    quoteId: string,
+    _options: { idempotencyKey: string },
+  ): Promise<{ orderId: string; quoteId: string }> {
+    const [key, order, algorithm, value] = split(quoteId, 4, 'quoteId');
+    const told = this.existing(
+      await this.call('accept', { order, quote: { algorithm, value } }),
+      'accept',
+    );
+    if (!told) {
+      throw new RutentProtocolError('accept answered a refusal with no order');
+    }
+    const status = told.status;
+    if (status.status === 'accepted') {
+      return { orderId: [key, told.order].join(SEP), quoteId };
+    }
+    return this.notAccepted(status);
+  }
+
+  async status(orderId: string): Promise<RutentOrderStatus> {
+    const [key, order] = split(orderId, 2, 'orderId');
+    const told = this.existing(await this.call('told', { key }), 'told');
+    if (!told) {
+      throw new RutentProtocolError('told answered a refusal with no order');
+    }
+    const s = told.status;
+    const state = ((): RutentOrderState => {
+      switch (s.status) {
+        case 'accepted':
+          return 'accepted';
+        case 'quoted':
+        case 'waiting':
+          return 'waiting_for_customer';
+        case 'cant_proceed':
+          throw new RutentRefusedError(String(s.class));
+        default:
+          throw new RutentOrderWaitingError('outcome_to_come');
+      }
+    })();
+    return { orderId: [key, order].join(SEP), state };
+  }
+
+  private endpoint(node: unknown, e: RouteEndpoint) {
+    return { node, asset: parseAsset(e.asset) };
+  }
+
+  /** The `exists` answer; `undefined` for a no-route refusal; else throws. */
+  private existing(answer: Json, call: string): Json | undefined {
+    if (answer.not_told !== undefined) {
+      throw new RutentNotToldError(call, answer.not_told, {
+        order: answer.order,
+        refusal: answer.class,
+      });
+    }
+    const quoting = call === 'open' || call === 'quote';
+    if (answer.told === 'refused') {
+      if (quoting && NO_ROUTE.has(answer.class)) return undefined;
+      throw new RutentRefusedError(String(answer.class));
+    }
+    if (answer.told !== 'exists') throw this.unexpected(call);
+    if (
+      quoting &&
+      answer.status?.status === 'cant_proceed' &&
+      NO_ROUTE.has(answer.status.class)
+    ) {
+      return undefined;
+    }
+    return answer;
+  }
+
+  private notQuoted(status: Json): never {
+    if (status.status === 'cant_proceed') {
+      throw new RutentRefusedError(String(status.class));
+    }
+    if (status.status === 'waiting') {
+      throw new RutentOrderWaitingError(String(status.wait));
+    }
+    throw new RutentProtocolError(`quote answered "${status.status}"`);
+  }
+
+  private notAccepted(status: Json): never {
+    if (status.status === 'quoted' || status.status === 'outcome_to_come') {
+      throw new RutentProtocolError(`accept answered "${status.status}"`);
+    }
+    return this.notQuoted(status);
+  }
+
+  private unexpected(call: string) {
+    return new RutentProtocolError(`${call} answered an unknown shape`);
+  }
+
+  private async call(call: string, body: Json): Promise<Json> {
+    for (let attempt = 0; ; attempt++) {
+      let res: Awaited<ReturnType<RutentTransport>>;
+      try {
+        res = await this.send(`/v1/${call}`, JSON.stringify(body));
+      } catch (e) {
+        throw new RutentTransportError(call, (e as Error).message);
+      }
+      if (res.status === 400) {
+        throw new RutentMalformedRequestError(call, res.body);
+      }
+      if (res.status !== 200) {
+        throw new RutentTransportError(call, `HTTP ${res.status}`, res.status);
+      }
+      let answer: Json;
+      try {
+        answer = JSON.parse(res.body);
+      } catch {
+        throw new RutentTransportError(call, 'the answer is not JSON', 200);
+      }
+      if (answer?.not_told === 'unavailable') {
+        if (attempt >= this.retries) throw new RutentUnavailableError(call);
+        continue;
+      }
+      return answer;
+    }
+  }
+}

@@ -1,0 +1,450 @@
+import { describe, expect, it } from 'bun:test';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { createServer } from 'node:https';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { BloqueConfigError } from '@bloque/sdk-core';
+import type { RutentQuoteRequest } from '../src/route/types';
+import type { RutentCorridorConfig, RutentTransport } from '../src/rutent';
+import {
+  RutentIntakeClient,
+  RutentMalformedRequestError,
+  RutentNotToldError,
+  RutentOrderWaitingError,
+  RutentRefusedError,
+  RutentSessionRefusedError,
+  RutentTransportError,
+  RutentUnavailableError,
+} from '../src/rutent';
+
+const F = join(import.meta.dir, 'fixtures/rutent-intake/valid');
+// biome-ignore lint/suspicious/noExplicitAny: fixtures are plain JSON
+const fx = (name: string): any =>
+  JSON.parse(readFileSync(join(F, `${name}.json`), 'utf8'));
+
+const FROM = { medium: 'co-ach', asset: 'COP/2' };
+const TO = { medium: 'polygon', asset: 'USDC/6' };
+const CORRIDOR: RutentCorridorConfig = {
+  from: FROM,
+  to: TO,
+  fromNode: { network: 'co-ach' },
+  toNode: { network: 'polygon' },
+  originReserve: 'bank-co',
+  destinationReserve: 'chain-reserve',
+  parties: {
+    requester: 'party-12',
+    beneficiary: 'party-34',
+    payer: 'party-12',
+  },
+};
+const REQUEST: RutentQuoteRequest = {
+  from: FROM,
+  to: TO,
+  amount: '100000000',
+  fromAccount: 'acct-1',
+  toAccount: '0x52908400098527886E0F7030069857D2E4169EE7',
+};
+const DIGEST = fx('accept-request-of-the-quote-shown').quote;
+
+type Reply = [number, unknown];
+// biome-ignore lint/suspicious/noExplicitAny: request bodies are plain JSON
+type Call = { path: string; body: any };
+
+function fake(replies: Record<string, Reply[]>) {
+  const calls: Call[] = [];
+  const transport: RutentTransport = async (path, body) => {
+    calls.push({ path, body: JSON.parse(body) });
+    const next = replies[path]?.shift();
+    if (!next) throw new Error(`no reply for ${path}`);
+    return { status: next[0], body: JSON.stringify(next[1]) };
+  };
+  const client = new RutentIntakeClient({
+    baseUrl: 'https://intake.invalid',
+    corridors: [CORRIDOR],
+    transport,
+    newKey: () => 'integrator-order-0001',
+    now: () => new Date('2026-12-03T15:00:00Z'),
+  });
+  return { client, calls };
+}
+
+const happy = (): Record<string, Reply[]> => ({
+  '/v1/open_session': [[200, fx('session-told-opened')]],
+  '/v1/open': [
+    [
+      200,
+      {
+        told: 'exists',
+        order: 'ord-26',
+        status: { status: 'outcome_to_come' },
+      },
+    ],
+  ],
+  '/v1/quote': [[200, fx('told-exists-quoted')]],
+});
+
+describe('RutentIntakeClient', () => {
+  it('opens a session, opens an order and quotes it', async () => {
+    const { client, calls } = fake(happy());
+    const quotes = await client.quote(REQUEST);
+
+    expect(calls.map((c) => c.path)).toEqual([
+      '/v1/open_session',
+      '/v1/open',
+      '/v1/quote',
+    ]);
+    expect(calls[0].body).toEqual({
+      session: 's.integrator-order-0001',
+      account: 'acct-1',
+      until: '2026-12-03T15:30:00.000Z',
+    });
+    // The body matches the contract's own fixture, save the session id.
+    expect(calls[1].body).toEqual({
+      ...fx('open-request-without-needs-or-inputs'),
+      session: 's.integrator-order-0001',
+    });
+    expect(calls[2].body).toEqual({ order: 'ord-26' });
+
+    expect(quotes).toHaveLength(1);
+    expect(quotes[0]).toMatchObject({
+      amountIn: '100000000',
+      amountOut: '24775400',
+      fee: '224600',
+      validUntil: '2026-12-03T15:05:00Z',
+    });
+  });
+
+  it('sends the digest back exactly as told, never recomputed', async () => {
+    const { client, calls } = fake({
+      ...happy(),
+      '/v1/accept': [[200, fx('told-exists-accepted')]],
+    });
+    const [quote] = await client.quote(REQUEST);
+    const placed = await client.accept(quote.quoteId, {
+      idempotencyKey: 'swap-1',
+    });
+
+    expect(calls[3].path).toBe('/v1/accept');
+    expect(calls[3].body).toEqual(fx('accept-request-of-the-quote-shown'));
+    expect(JSON.stringify(calls[3].body.quote)).toBe(JSON.stringify(DIGEST));
+    expect(placed.quoteId).toBe(quote.quoteId);
+    expect(placed.orderId).toBe('integrator-order-0001|ord-26');
+    // the key lives only in open
+    expect(JSON.stringify(calls[3].body)).not.toContain(
+      'integrator-order-0001',
+    );
+  });
+
+  it('a repeat accept after a lost answer returns the same order', async () => {
+    const { client } = fake({
+      ...happy(),
+      '/v1/accept': [
+        [200, fx('told-exists-accepted')],
+        [200, fx('told-exists-accepted')],
+      ],
+    });
+    const [quote] = await client.quote(REQUEST);
+    const a = await client.accept(quote.quoteId, { idempotencyKey: 'k' });
+    const b = await client.accept(quote.quoteId, { idempotencyKey: 'k' });
+    expect(b).toEqual(a);
+  });
+
+  it('a repeat open under the same key returns the first order, already quoted', async () => {
+    const replies = happy();
+    replies['/v1/open'] = [[200, fx('told-exists-quoted')]];
+    const { client } = fake(replies);
+    const [quote] = await client.quote(REQUEST);
+    expect(
+      quote.quoteId.startsWith('integrator-order-0001|ord-26|sha-256|'),
+    ).toBe(true);
+  });
+
+  it('maps conflicting to a typed error carrying the first order', async () => {
+    const replies = happy();
+    replies['/v1/open'] = [
+      [200, fx('not-told-conflicting-with-the-order-the-key-opened')],
+    ];
+    const { client } = fake(replies);
+    const err = await client.quote(REQUEST).catch((e) => e);
+    expect(err).toBeInstanceOf(RutentNotToldError);
+    expect(err.reason).toBe('conflicting');
+    expect(err.order).toBe('ord-26');
+  });
+
+  it('resends the same call on unavailable', async () => {
+    const replies = happy();
+    replies['/v1/quote'] = [
+      [200, fx('not-told-unavailable')],
+      [200, fx('told-exists-quoted')],
+    ];
+    const { client, calls } = fake(replies);
+    const quotes = await client.quote(REQUEST);
+    expect(quotes).toHaveLength(1);
+    const quoteCalls = calls.filter((c) => c.path === '/v1/quote');
+    expect(quoteCalls).toHaveLength(2);
+    expect(quoteCalls[1].body).toEqual(quoteCalls[0].body);
+  });
+
+  it('gives up after the retries with an unavailable error', async () => {
+    const replies = happy();
+    replies['/v1/quote'] = Array.from(
+      { length: 3 },
+      () => [200, fx('not-told-unavailable')] as Reply,
+    );
+    const { client } = fake(replies);
+    await expect(client.quote(REQUEST)).rejects.toBeInstanceOf(
+      RutentUnavailableError,
+    );
+  });
+
+  it('reads the order by its key after a lost accept answer', async () => {
+    const { client, calls } = fake({
+      ...happy(),
+      '/v1/accept': [[200, fx('told-exists-accepted')]],
+      '/v1/told': [[200, fx('told-exists-accepted')]],
+    });
+    const [quote] = await client.quote(REQUEST);
+    const { orderId } = await client.accept(quote.quoteId, {
+      idempotencyKey: 'k',
+    });
+    const status = await client.status(orderId);
+    expect(calls.at(-1)).toEqual({
+      path: '/v1/told',
+      body: { key: 'integrator-order-0001' },
+    });
+    expect(status).toEqual({ orderId, state: 'accepted' });
+  });
+
+  it('maps statuses it can express and refuses the rest', async () => {
+    const waiting = {
+      told: 'exists',
+      order: 'o',
+      status: { status: 'waiting', wait: 'owner_changed' },
+    };
+    const { client } = fake({
+      '/v1/told': [
+        [200, waiting],
+        [200, fx('told-exists-that-cant-proceed')],
+        [200, fx('told-exists-with-its-outcome-to-come')],
+      ],
+    });
+    expect((await client.status('k|o')).state).toBe('waiting_for_customer');
+    await expect(client.status('k|o')).rejects.toBeInstanceOf(
+      RutentRefusedError,
+    );
+    await expect(client.status('k|o')).rejects.toBeInstanceOf(
+      RutentOrderWaitingError,
+    );
+  });
+
+  it('answers no quotes when the route has none, an error for other refusals', async () => {
+    const a = happy();
+    a['/v1/open'] = [[200, { told: 'refused', class: 'no_route_for_amount' }]];
+    expect(await fake(a).client.quote(REQUEST)).toEqual([]);
+
+    const b = happy();
+    b['/v1/open'] = [[200, { told: 'refused', class: 'over_bound' }]];
+    await expect(fake(b).client.quote(REQUEST)).rejects.toBeInstanceOf(
+      RutentRefusedError,
+    );
+  });
+
+  it('maps each not_told to a typed error and a session refusal', async () => {
+    const { client } = fake({
+      ...happy(),
+      '/v1/accept': [
+        [200, fx('not-told-not-the-quote-shown')],
+        [200, fx('not-told-refused')],
+      ],
+    });
+    const [quote] = await client.quote(REQUEST);
+    const a = await client
+      .accept(quote.quoteId, { idempotencyKey: 'k' })
+      .catch((e) => e);
+    expect(a).toBeInstanceOf(RutentNotToldError);
+    expect(a.reason).toBe('not_the_quote_shown');
+    const b = await client
+      .accept(quote.quoteId, { idempotencyKey: 'k' })
+      .catch((e) => e);
+    expect(b.reason).toBe('refused');
+    expect(typeof b.refusal).toBe('string');
+
+    const s = happy();
+    s['/v1/open_session'] = [[200, fx('session-told-refused-not-known')]];
+    await expect(fake(s).client.quote(REQUEST)).rejects.toBeInstanceOf(
+      RutentSessionRefusedError,
+    );
+  });
+
+  it('keeps 400 and other failures apart', async () => {
+    const a = happy();
+    a['/v1/open'] = [[400, { error: 'bad' }]];
+    await expect(fake(a).client.quote(REQUEST)).rejects.toBeInstanceOf(
+      RutentMalformedRequestError,
+    );
+    const b = happy();
+    b['/v1/open'] = [[503, {}]];
+    await expect(fake(b).client.quote(REQUEST)).rejects.toBeInstanceOf(
+      RutentTransportError,
+    );
+  });
+
+  it('refuses a corridor it has no ids for, and ids it did not issue', async () => {
+    const { client } = fake({});
+    await expect(
+      client.quote({ ...REQUEST, to: { medium: 'polygon', asset: 'USDT/6' } }),
+    ).rejects.toBeInstanceOf(BloqueConfigError);
+    await expect(
+      client.accept('nonsense', { idempotencyKey: 'k' }),
+    ).rejects.toBeInstanceOf(BloqueConfigError);
+  });
+
+  it('sends inputs, needs and the holder only when configured', async () => {
+    const withNeeds = fx('open-request-with-needs-and-inputs');
+    const calls: Call[] = [];
+    const transport: RutentTransport = async (path, body) => {
+      calls.push({ path, body: JSON.parse(body) });
+      const reply = happy()[path]?.[0] as Reply;
+      return { status: 200, body: JSON.stringify(reply[1]) };
+    };
+    const client = new RutentIntakeClient({
+      baseUrl: 'https://intake.invalid',
+      transport,
+      newKey: () => 'integrator-order-0002',
+      corridors: [
+        {
+          ...CORRIDOR,
+          holder: 'party-9',
+          parties: {
+            ...CORRIDOR.parties,
+            settlementAccountAt: 'chain-reserve',
+          },
+          inputs: withNeeds.inputs,
+          needs: withNeeds.needs,
+        },
+      ],
+    });
+    await client.quote({ ...REQUEST, floor: '24000000' });
+    expect(calls[0].body.holder).toBe('party-9');
+    expect(calls[1].body).toEqual({
+      ...withNeeds,
+      session: 's.integrator-order-0002',
+    });
+  });
+});
+
+describe('mutual TLS transport', () => {
+  const openssl = (() => {
+    try {
+      execFileSync('openssl', ['version']);
+      return true;
+    } catch {
+      return false;
+    }
+  })();
+
+  (openssl ? it : it.skip)(
+    'presents the client certificate to a real https server',
+    async () => {
+      const dir = mkdtempSync(join(tmpdir(), 'rutent-mtls-'));
+      try {
+        const sh = (...a: string[]) =>
+          execFileSync('openssl', a, { cwd: dir, stdio: 'pipe' });
+        sh(
+          'req',
+          '-x509',
+          '-newkey',
+          'rsa:2048',
+          '-nodes',
+          '-keyout',
+          'ca.key',
+          '-out',
+          'ca.pem',
+          '-subj',
+          '/CN=test-ca',
+          '-days',
+          '1',
+        );
+        const leaf = (name: string, ext: string) => {
+          sh(
+            'req',
+            '-newkey',
+            'rsa:2048',
+            '-nodes',
+            '-keyout',
+            `${name}.key`,
+            '-out',
+            `${name}.csr`,
+            '-subj',
+            `/CN=${name}`,
+          );
+          execFileSync('sh', ['-c', `printf '${ext}' > ${name}.ext`], {
+            cwd: dir,
+          });
+          sh(
+            'x509',
+            '-req',
+            '-in',
+            `${name}.csr`,
+            '-CA',
+            'ca.pem',
+            '-CAkey',
+            'ca.key',
+            '-CAcreateserial',
+            '-out',
+            `${name}.pem`,
+            '-days',
+            '1',
+            '-extfile',
+            `${name}.ext`,
+          );
+        };
+        leaf('server', 'subjectAltName=DNS:localhost,IP:127.0.0.1');
+        leaf('client', 'extendedKeyUsage=clientAuth');
+        const read = (f: string) => readFileSync(join(dir, f), 'utf8');
+
+        const seen: (string | undefined)[] = [];
+        const server = createServer(
+          {
+            cert: read('server.pem'),
+            key: read('server.key'),
+            ca: read('ca.pem'),
+            requestCert: true,
+            rejectUnauthorized: true,
+          },
+          (req, res) => {
+            seen.push(req.url);
+            req.resume();
+            res.setHeader('content-type', 'application/json');
+            res.end(JSON.stringify(fx('session-told-opened')));
+          },
+        );
+        await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+        const port = (server.address() as AddressInfo).port;
+        try {
+          const options = {
+            baseUrl: `https://localhost:${port}`,
+            ca: read('ca.pem'),
+            corridors: [CORRIDOR],
+            retries: 0,
+          };
+          // The server demands a certificate its CA signed.
+          const client = new RutentIntakeClient({
+            ...options,
+            cert: read('client.pem'),
+            key: read('client.key'),
+          });
+          // Only open_session is served; the next answer fails the shape.
+          await client.quote(REQUEST).catch(() => undefined);
+          expect(seen[0]).toBe('/v1/open_session');
+        } finally {
+          server.close();
+        }
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+});

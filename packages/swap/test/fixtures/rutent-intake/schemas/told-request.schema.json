@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:rutent:intake:told-request",
+  "title": "Told request",
+  "description": "The body of intake's told call: what became of the order filed under a key, for a caller that lost its answer. The key is looked up under the party the caller acts for, never another's. It names no caller.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "key"
+  ],
+  "properties": {
+    "key": {
+      "description": "The key the order was filed under.",
+      "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+    }
+  }
+}

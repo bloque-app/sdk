@@ -1,0 +1,159 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:rutent:intake:not-told",
+  "title": "Not told",
+  "description": "Why a call answered nothing to tell: the transport's answer where Core was reached and told nothing of the order. Nothing after the failing step was recorded.",
+  "oneOf": [
+    {
+      "description": "Another body under a key the caller's party used: it opens nothing and records nothing (REQ-ORD-19).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "not_told"
+      ],
+      "properties": {
+        "not_told": {
+          "const": "conflicting"
+        },
+        "order": {
+          "description": "The order the key opened, where it opened one.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        }
+      }
+    },
+    {
+      "description": "No order of that id, or under that key, that the caller may see.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "not_told"
+      ],
+      "properties": {
+        "not_told": {
+          "const": "no_such_order"
+        }
+      }
+    },
+    {
+      "description": "The caller isn't acting for the requester the body names, in the customer's role: it makes no request.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "not_told"
+      ],
+      "properties": {
+        "not_told": {
+          "const": "not_the_requester"
+        }
+      }
+    },
+    {
+      "description": "Policy refused the caller the order's status: no more is said, neither the order's state nor a class. What the call did stands.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "not_told"
+      ],
+      "properties": {
+        "not_told": {
+          "const": "read_refused"
+        }
+      }
+    },
+    {
+      "description": "An acceptance under way is carried on only by the actor whose authorisation policy permitted.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "not_told"
+      ],
+      "properties": {
+        "not_told": {
+          "const": "other_actor"
+        }
+      }
+    },
+    {
+      "description": "Policy refused the caller, of this class; the order stands as it was.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "not_told",
+        "class"
+      ],
+      "properties": {
+        "not_told": {
+          "const": "refused"
+        },
+        "class": {
+          "$ref": "urn:rutent:intake:common#/$defs/refusal_class"
+        }
+      }
+    },
+    {
+      "description": "The acceptance names no quote shown for the order, or one since replaced.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "not_told"
+      ],
+      "properties": {
+        "not_told": {
+          "const": "not_the_quote_shown"
+        }
+      }
+    },
+    {
+      "description": "The order isn't at the step the call needs.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "not_told"
+      ],
+      "properties": {
+        "not_told": {
+          "const": "not_now"
+        }
+      }
+    },
+    {
+      "description": "The route offered can't be run: no reserve's yes to cite, or a part Core can't run.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "not_told"
+      ],
+      "properties": {
+        "not_told": {
+          "const": "unofferable"
+        }
+      }
+    },
+    {
+      "description": "The hold the acceptance names isn't redeemed: nothing was recorded for the acceptance, and the order stands as it was, quoted (REQ-QTE-15).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "not_told"
+      ],
+      "properties": {
+        "not_told": {
+          "const": "hold_not_redeemed"
+        }
+      }
+    },
+    {
+      "description": "The log or policy couldn't answer now: send the same call again.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "not_told"
+      ],
+      "properties": {
+        "not_told": {
+          "const": "unavailable"
+        }
+      }
+    }
+  ]
+}

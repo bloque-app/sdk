@@ -1,0 +1,153 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:rutent:intake:told",
+  "title": "Told",
+  "description": "What a caller is told about its request (REQ-ORD-19): refused with no order, or an order that exists and where it stands. The answer of open, quote, accept and told where Core has something to tell. A quote told of an order is that order's, which the Rust types check.",
+  "oneOf": [
+    {
+      "description": "Refused: no order exists.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "told",
+        "class"
+      ],
+      "properties": {
+        "told": {
+          "const": "refused"
+        },
+        "class": {
+          "$ref": "urn:rutent:intake:common#/$defs/refusal_class"
+        }
+      }
+    },
+    {
+      "description": "An order exists.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "told",
+        "order",
+        "status"
+      ],
+      "properties": {
+        "told": {
+          "const": "exists"
+        },
+        "order": {
+          "description": "The order.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "status": {
+          "$ref": "#/$defs/status"
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "wait": {
+      "description": "Why an order waits: its destination isn't resolved yet, so accept again later; its destination's owner changed, so the customer confirms the new owner and accepts anew (REQ-ORD-24); or policy couldn't decide its authorisation, so nothing moves on it (REQ-AUZ-5).",
+      "enum": [
+        "destination_not_yet_resolved",
+        "owner_changed",
+        "policy_not_known"
+      ]
+    },
+    "status": {
+      "description": "Where an order stands.",
+      "oneOf": [
+        {
+          "description": "Opened; no quote shown yet.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "status"
+          ],
+          "properties": {
+            "status": {
+              "const": "outcome_to_come"
+            }
+          }
+        },
+        {
+          "description": "A quote is shown, to accept or decline.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "status",
+            "quote",
+            "digest"
+          ],
+          "properties": {
+            "status": {
+              "const": "quoted"
+            },
+            "quote": {
+              "$ref": "urn:rutent:intake:common#/$defs/quote"
+            },
+            "digest": {
+              "description": "The quote's digest, Core's: what an acceptance names, as told. A caller sends it back unchanged and never computes it.",
+              "$ref": "urn:rutent:module-interface:common#/$defs/digest"
+            },
+            "valid_until": {
+              "description": "Until when the quote is valid, where anything bounds it (REQ-QTE-15); absent otherwise.",
+              "$ref": "urn:rutent:provider-role:common#/$defs/timestamp"
+            }
+          }
+        },
+        {
+          "description": "It waits.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "status",
+            "wait"
+          ],
+          "properties": {
+            "status": {
+              "const": "waiting"
+            },
+            "wait": {
+              "$ref": "#/$defs/wait"
+            }
+          }
+        },
+        {
+          "description": "It can't proceed, for this class.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "status",
+            "class"
+          ],
+          "properties": {
+            "status": {
+              "const": "cant_proceed"
+            },
+            "class": {
+              "$ref": "urn:rutent:intake:common#/$defs/refusal_class"
+            }
+          }
+        },
+        {
+          "description": "Accepted and started.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "status",
+            "acceptance"
+          ],
+          "properties": {
+            "status": {
+              "const": "accepted"
+            },
+            "acceptance": {
+              "description": "The acceptance's id.",
+              "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+            }
+          }
+        }
+      ]
+    }
+  }
+}

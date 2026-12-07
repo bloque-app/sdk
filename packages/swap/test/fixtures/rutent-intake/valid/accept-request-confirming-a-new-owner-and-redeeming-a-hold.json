@@ -1,0 +1,9 @@
+{
+  "order": "ord-26",
+  "quote": {
+    "algorithm": "sha-256",
+    "value": "3f6c1a9e0b7d4c2a8e5f1b3d7a9c0e2f4b6d8a1c3e5f7b9d0a2c4e6f8b1d3a5c"
+  },
+  "owner": "party-56",
+  "hold": "hold-tx-9"
+}

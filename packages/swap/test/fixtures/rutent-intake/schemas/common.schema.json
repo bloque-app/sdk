@@ -1,0 +1,479 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:rutent:intake:common",
+  "title": "Shared atoms of the intake contract",
+  "description": "Referenced by intake's requests and answers (DEC-4, T-030-15): the parties, destination, route asked for and needs of an order request, the classes and labels a caller is told, and the quote shown with its price. It names provider-role's, router-api's and module-interface's shapes, and none of Core's internal contract. Validates nothing on its own.",
+  "$defs": {
+    "inputs": {
+      "description": "The inputs an order carries for the tuples that require them, by name, as provider-role's operations name them: lower-case words joined by '.', up to 128 characters, each value 1 to 1024 characters. Absent where the order carries none, never present and empty.",
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": {
+        "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)*$",
+        "maxLength": 128
+      },
+      "additionalProperties": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 1024
+      }
+    },
+    "parties": {
+      "description": "An order's three parties, recorded apart (REQ-ORD-17). The requester is the party the caller acts for, which the transport holds to the caller's certificate.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "requester",
+        "beneficiary",
+        "payer"
+      ],
+      "properties": {
+        "requester": {
+          "description": "The requester.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "beneficiary": {
+          "description": "The beneficiary.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "settlement_account_at": {
+          "description": "Where the beneficiary is a settlement account whose holder pays several payees from its book: the reserve that holds it. Absent where the beneficiary is the payee.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "payer": {
+          "description": "The payer.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        }
+      }
+    },
+    "destination": {
+      "description": "Where an order's value arrives (REQ-ORD-24, REQ-ORD-35): the reserve of the route's last deposit, the outer node it deposits to, and the account or address there, by reference.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "reserve",
+        "node",
+        "account"
+      ],
+      "properties": {
+        "reserve": {
+          "description": "The reserve: the provider of the route's last deposit.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "node": {
+          "description": "The outer node it deposits to.",
+          "$ref": "urn:rutent:provider-role:advertisement#/$defs/outer_node"
+        },
+        "account": {
+          "description": "The account or address at the reserve: the requester's own, where it gives one.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        }
+      }
+    },
+    "route_asked": {
+      "description": "The route asked for, in router-api's terms. Core sets its request id and its round itself, for each round.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "from",
+        "to",
+        "amount",
+        "objective"
+      ],
+      "properties": {
+        "from": {
+          "description": "Where the value starts.",
+          "$ref": "urn:rutent:router-api:common#/$defs/endpoint"
+        },
+        "to": {
+          "description": "Where it must arrive: the destination's node and the asset delivered.",
+          "$ref": "urn:rutent:router-api:common#/$defs/endpoint"
+        },
+        "amount": {
+          "description": "What leaves from, in its unit.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/positive_amount"
+        },
+        "objective": {
+          "description": "What the router optimises for (REQ-QTE-11).",
+          "$ref": "urn:rutent:router-api:request#/$defs/objective"
+        },
+        "floor": {
+          "description": "The least the customer accepts at to, in its unit (REQ-ORD-27); absent where it sets none.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/amount"
+        }
+      }
+    },
+    "need": {
+      "description": "A judgement a route's tuple needs of a person: intake's own shape. Its subject and class are identifiers, as provider-role's judgement names them.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "tuple",
+        "person",
+        "verifier",
+        "subject",
+        "class"
+      ],
+      "properties": {
+        "tuple": {
+          "description": "The relying provider's tuple.",
+          "$ref": "urn:rutent:router-api:policy-bounds#/$defs/tuple_key"
+        },
+        "person": {
+          "description": "The person, by reference.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "verifier": {
+          "description": "The verifier the provider's rules name.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "subject": {
+          "description": "The person's subject reference, the relying provider's.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "class": {
+          "description": "The class judged.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        }
+      }
+    },
+    "refusal_class": {
+      "description": "Why an order can't proceed, as the stable class its caller is told (REQ-ORD-18): what it asks of them, never a provider's own text. no_route_for_amount: another amount may have a route; no_route_right_now: the same request may have one later; destination_not_yet_resolved; destination_refused; refused_by_policy; over_bound: the caller's accountable party is past its bound; malformed_request: the request breaks this deployment's rules for one; destination_owner_changed: the order waits for the customer; missing_input: an input the decision rests on couldn't be read, so the same request may get an answer later.",
+      "enum": [
+        "no_route_for_amount",
+        "no_route_right_now",
+        "destination_not_yet_resolved",
+        "destination_refused",
+        "refused_by_policy",
+        "over_bound",
+        "malformed_request",
+        "destination_owner_changed",
+        "missing_input"
+      ]
+    },
+    "shown_as": {
+      "description": "How a figure is shown to the customer (REQ-QTE-7, REQ-QTE-10): a quote, before execution; a quote without a firm rate, for a route with a segment over three calendar days; or the price executed.",
+      "enum": [
+        "quote",
+        "quote_without_firm_rate",
+        "price"
+      ]
+    },
+    "reporting": {
+      "description": "Whether a tuple reports what it gives out gross or net of its charge (provider-role's).",
+      "enum": [
+        "gross",
+        "net"
+      ]
+    },
+    "index": {
+      "description": "An index, counted from zero.",
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 4294967295
+    },
+    "basis_points": {
+      "description": "A count of basis points.",
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 65535
+    },
+    "held_to": {
+      "description": "What a segment's provider is held to from the segment's start (REQ-QTE-9): committed, settling within three days, its fee committed and any rate it sets moving against the customer by at most rate_bps; or free, settling over three days.",
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "const": "committed"
+            },
+            "rate_bps": {
+              "description": "The largest move of its rate against the customer, in basis points: the tighter of its quote's own regime and the operator's limit. Absent for a segment that sets no rate.",
+              "$ref": "#/$defs/basis_points"
+            },
+            "operator_limit_bps": {
+              "description": "The operator's slippage limit for its tuple. Absent for a segment that sets no rate.",
+              "$ref": "#/$defs/basis_points"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "const": "free"
+            }
+          }
+        }
+      ]
+    },
+    "segment_price": {
+      "description": "One segment of the route shown.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "part",
+        "operation",
+        "provider",
+        "from",
+        "to",
+        "amount_in",
+        "fee",
+        "amount_out",
+        "reporting",
+        "held_to"
+      ],
+      "properties": {
+        "part": {
+          "description": "The part, by index.",
+          "$ref": "#/$defs/index"
+        },
+        "operation": {
+          "description": "The segment within the part, by index.",
+          "$ref": "#/$defs/index"
+        },
+        "provider": {
+          "description": "The provider.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "from": {
+          "description": "Where it starts.",
+          "$ref": "urn:rutent:router-api:common#/$defs/endpoint"
+        },
+        "to": {
+          "description": "Where it ends.",
+          "$ref": "urn:rutent:router-api:common#/$defs/endpoint"
+        },
+        "amount_in": {
+          "description": "What it takes in.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/amount"
+        },
+        "fee": {
+          "description": "Its provider's fee, in the asset it takes in.",
+          "$ref": "urn:rutent:provider-role:result#/$defs/fee"
+        },
+        "amount_out": {
+          "description": "What it gives out, as its provider states it.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/amount"
+        },
+        "reporting": {
+          "$ref": "#/$defs/reporting"
+        },
+        "declared_seconds": {
+          "description": "Its declared settlement time, in seconds from its start; absent where no figure it cites declares one.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/safe_integer"
+        },
+        "held_to": {
+          "$ref": "#/$defs/held_to"
+        }
+      }
+    },
+    "reported_within": {
+      "description": "A charge a part's last segment reports within what it gives out, taken off what is shown as arriving.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "part",
+        "operation",
+        "provider",
+        "charge"
+      ],
+      "properties": {
+        "part": {
+          "description": "The part, by index.",
+          "$ref": "#/$defs/index"
+        },
+        "operation": {
+          "description": "The segment within the part, by index.",
+          "$ref": "#/$defs/index"
+        },
+        "provider": {
+          "description": "The provider.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "charge": {
+          "description": "The charge, in the destination's unit.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/amount"
+        }
+      }
+    },
+    "operator_fee": {
+      "description": "The operator's own fee, by its formula, shown apart (REQ-QTE-2).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "formula",
+        "amount"
+      ],
+      "properties": {
+        "formula": {
+          "description": "The formula.",
+          "$ref": "urn:rutent:router-api:catalogue-snapshot#/$defs/fee_formula"
+        },
+        "amount": {
+          "description": "What it comes to on what arrives, in the destination's unit.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/amount"
+        }
+      }
+    },
+    "slow_segment": {
+      "description": "A segment over three days, named (REQ-QTE-10).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "part",
+        "operation",
+        "provider",
+        "tuple"
+      ],
+      "properties": {
+        "part": {
+          "description": "The part, by index.",
+          "$ref": "#/$defs/index"
+        },
+        "operation": {
+          "description": "The segment within the part, by index.",
+          "$ref": "#/$defs/index"
+        },
+        "provider": {
+          "description": "The provider.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "tuple": {
+          "description": "Its tuple figure in the record's snapshot, by id.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "declared_seconds": {
+          "description": "Its declared settlement time, in seconds; absent where nothing declares one, which counts as over.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/safe_integer"
+        }
+      }
+    },
+    "price": {
+      "description": "What the customer is shown of a route's price, line by line (REQ-QTE-2, REQ-QTE-9, REQ-QTE-10). Every difference between what the providers' terms deliver (providers_out) and what the customer receives (shown_out) is a line of its own: each charge reported within what a segment gives out (within), then the operator's fee (operator_fee). difference is their sum, and nothing else.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "shown_as",
+        "amount_in",
+        "segments",
+        "providers_out",
+        "within",
+        "arrives",
+        "operator_fee",
+        "shown_out",
+        "difference",
+        "no_firm_rate"
+      ],
+      "properties": {
+        "shown_as": {
+          "$ref": "#/$defs/shown_as"
+        },
+        "amount_in": {
+          "description": "What leaves the origin, in its unit.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/amount"
+        },
+        "segments": {
+          "description": "Each segment, in order, part after part.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/segment_price"
+          }
+        },
+        "providers_out": {
+          "description": "What the providers' terms deliver at the destination, in its unit.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/amount"
+        },
+        "within": {
+          "description": "Each charge a part's last segment reports within what it gives out.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/reported_within"
+          }
+        },
+        "arrives": {
+          "description": "What arrives at the destination: providers_out less every charge in within.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/amount"
+        },
+        "operator_fee": {
+          "$ref": "#/$defs/operator_fee"
+        },
+        "shown_out": {
+          "description": "What the customer receives: arrives less the operator's fee.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/amount"
+        },
+        "difference": {
+          "description": "providers_out less shown_out.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/amount"
+        },
+        "no_firm_rate": {
+          "description": "The segments over three days, which leave the route no firm rate; empty where it has one.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/slow_segment"
+          }
+        }
+      }
+    },
+    "quote": {
+      "description": "The quote shown to the customer: the route Core offers, built from the router's record, and nothing a provider wrote (REQ-ORD-10, REQ-ORD-18). It is shown as its price is, and delivers what its price says arrives, which the Rust types check.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "order",
+        "decision_record",
+        "candidate",
+        "from",
+        "to",
+        "amount",
+        "delivers",
+        "shown_as",
+        "price"
+      ],
+      "properties": {
+        "order": {
+          "description": "The order.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "decision_record": {
+          "description": "The choice round's decision record, by id, that chose the route.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "candidate": {
+          "description": "The chosen candidate.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "from": {
+          "description": "Where the value starts.",
+          "$ref": "urn:rutent:router-api:common#/$defs/endpoint"
+        },
+        "to": {
+          "description": "Where it arrives.",
+          "$ref": "urn:rutent:router-api:common#/$defs/endpoint"
+        },
+        "amount": {
+          "description": "What leaves from, in its unit.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/positive_amount"
+        },
+        "delivers": {
+          "description": "What arrives at to, in its unit, before the operator's fee: the price's arrives.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/amount"
+        },
+        "shown_as": {
+          "$ref": "#/$defs/shown_as"
+        },
+        "price": {
+          "$ref": "#/$defs/price"
+        }
+      }
+    }
+  }
+}
