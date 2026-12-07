@@ -60,14 +60,20 @@ export interface RutentQuote {
 }
 
 export type RutentOrderState =
+  /** Opened; no quote shown yet. */
+  | 'opened'
   | 'accepted'
   | 'in_progress'
   | 'completed'
-  | 'waiting_for_customer';
+  | 'waiting_for_customer'
+  /** It can't proceed; `reason` says why. */
+  | 'cant_proceed';
 
 export interface RutentOrderStatus {
   orderId: string;
   state: RutentOrderState;
+  /** rutent's class or wait, where the state has one (`cant_proceed`, `waiting_for_customer`). */
+  reason?: string;
 }
 
 /**

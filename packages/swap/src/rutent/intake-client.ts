@@ -2,7 +2,6 @@ import { randomUUID } from 'node:crypto';
 import { BloqueConfigError } from '@bloque/sdk-core';
 import type {
   RouteEndpoint,
-  RutentOrderState,
   RutentOrderStatus,
   RutentPort,
   RutentQuote,
@@ -203,20 +202,23 @@ export class RutentIntakeClient implements RutentPort {
       throw new RutentProtocolError('told answered a refusal with no order');
     }
     const s = told.status;
-    const state = ((): RutentOrderState => {
-      switch (s.status) {
-        case 'accepted':
-          return 'accepted';
-        case 'quoted':
-        case 'waiting':
-          return 'waiting_for_customer';
-        case 'cant_proceed':
-          throw new RutentRefusedError(String(s.class));
-        default:
-          throw new RutentOrderWaitingError('outcome_to_come');
-      }
-    })();
-    return { orderId: [key, order].join(SEP), state };
+    const id = [key, order].join(SEP);
+    switch (s.status) {
+      case 'accepted':
+        return { orderId: id, state: 'accepted' };
+      case 'quoted':
+        return { orderId: id, state: 'waiting_for_customer' };
+      case 'waiting':
+        return {
+          orderId: id,
+          state: 'waiting_for_customer',
+          reason: String(s.wait),
+        };
+      case 'cant_proceed':
+        return { orderId: id, state: 'cant_proceed', reason: String(s.class) };
+      default:
+        return { orderId: id, state: 'opened' };
+    }
   }
 
   private endpoint(node: unknown, e: RouteEndpoint) {

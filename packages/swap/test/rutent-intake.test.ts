@@ -12,7 +12,6 @@ import {
   RutentIntakeClient,
   RutentMalformedRequestError,
   RutentNotToldError,
-  RutentOrderWaitingError,
   RutentRefusedError,
   RutentSessionRefusedError,
   RutentTransportError,
@@ -217,7 +216,7 @@ describe('RutentIntakeClient', () => {
     expect(status).toEqual({ orderId, state: 'accepted' });
   });
 
-  it('maps statuses it can express and refuses the rest', async () => {
+  it('reports every status, with its wait or class as the reason', async () => {
     const waiting = {
       told: 'exists',
       order: 'o',
@@ -230,13 +229,18 @@ describe('RutentIntakeClient', () => {
         [200, fx('told-exists-with-its-outcome-to-come')],
       ],
     });
-    expect((await client.status('k|o')).state).toBe('waiting_for_customer');
-    await expect(client.status('k|o')).rejects.toBeInstanceOf(
-      RutentRefusedError,
-    );
-    await expect(client.status('k|o')).rejects.toBeInstanceOf(
-      RutentOrderWaitingError,
-    );
+    expect(await client.status('k|o')).toEqual({
+      orderId: 'k|o',
+      state: 'waiting_for_customer',
+      reason: 'owner_changed',
+    });
+    const stuck = await client.status('k|o');
+    expect(stuck.state).toBe('cant_proceed');
+    expect(stuck.reason).toBe(fx('told-exists-that-cant-proceed').status.class);
+    expect(await client.status('k|o')).toEqual({
+      orderId: 'k|o',
+      state: 'opened',
+    });
   });
 
   it('answers no quotes when the route has none, an error for other refusals', async () => {
