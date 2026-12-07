@@ -1,0 +1,187 @@
+import type { RateQuote, SwapRate } from '../types';
+
+/**
+ * A place value sits: a medium (`kusama`, `polygon`, `bancolombia`, ...) and
+ * an asset with its precision (`DUSD/6`, `COP/2`, ...).
+ */
+export interface RouteEndpoint {
+  medium: string;
+  asset: string;
+}
+
+/**
+ * How one pair is served while rutent takes over provider by provider.
+ *
+ * - `rutent`: rutent serves the pair end to end.
+ * - `swaps-then-rutent`: Swaps takes the value from `from` to `handover`, a
+ *   public node such as the user's Kreivo account, and rutent takes it from
+ *   there to `to`.
+ */
+export type RouteCorridor =
+  | { kind: 'rutent'; from: RouteEndpoint; to: RouteEndpoint }
+  | {
+      kind: 'swaps-then-rutent';
+      from: RouteEndpoint;
+      handover: RouteEndpoint;
+      to: RouteEndpoint;
+    };
+
+/** Who placed one part of a route. Each part keeps its own records. */
+export type RoutePartOwner = 'swaps' | 'rutent';
+
+/** What rutent is asked to quote. */
+export interface RutentQuoteRequest {
+  from: RouteEndpoint;
+  to: RouteEndpoint;
+  /** Amount that leaves `from`, in its atoms */
+  amount: string;
+  /** Account the value starts in: the user's, where rutent's order starts */
+  fromAccount: string;
+  /** Account the value must arrive at */
+  toAccount: string;
+  /** Least the customer accepts at `to`, in its atoms */
+  floor?: string;
+}
+
+/** One of rutent's quotes for an order request. */
+export interface RutentQuote {
+  quoteId: string;
+  /** Amount that leaves the origin, in its atoms */
+  amountIn: string;
+  /** Amount that arrives at the destination, in its atoms */
+  amountOut: string;
+  /** rutent's total fee, in destination atoms */
+  fee: string;
+  /**
+   * When the quote stops holding (ISO 8601). Capped by how long the chosen
+   * providers hold their price, so it isn't a fixed time.
+   */
+  validUntil: string;
+}
+
+export type RutentOrderState =
+  | 'accepted'
+  | 'in_progress'
+  | 'completed'
+  | 'waiting_for_customer';
+
+export interface RutentOrderStatus {
+  orderId: string;
+  state: RutentOrderState;
+}
+
+/**
+ * rutent's order calls: open a request and get quotes, accept one, read its
+ * status. The HTTPS transport behind them is rutent's (Core's authenticated
+ * transport); until it ships, pass an implementation of this port.
+ */
+export interface RutentPort {
+  quote(request: RutentQuoteRequest): Promise<RutentQuote[]>;
+  /**
+   * Places the order for a quote. rutent must place at most one order per
+   * `idempotencyKey`: a repeat with the same key and quote returns the first
+   * order, and the same key with another quote is refused (throws). Either
+   * way a retry after a timeout never spends the account twice. It answers
+   * with the quote the order was placed on.
+   *
+   * rutent's order intake adds this key in its M4 (T-030-02); until then no
+   * real transport honours it, so never retry `accept` automatically.
+   */
+  accept(
+    quoteId: string,
+    options: { idempotencyKey: string },
+  ): Promise<{ orderId: string; quoteId: string }>;
+  status(orderId: string): Promise<RutentOrderStatus>;
+}
+
+/** What the route client needs from Swaps: its live rates. */
+export interface SwapsRates {
+  findRates(params: {
+    fromAsset: string;
+    toAsset: string;
+    fromMediums: string[];
+    toMediums: string[];
+    amountSrc?: string;
+  }): Promise<{ rates: SwapRate[] }>;
+}
+
+/** Swaps' part of a quoted route. Firm while its rate holds. */
+export interface SwapsRoutePart {
+  owner: 'swaps';
+  from: RouteEndpoint;
+  to: RouteEndpoint;
+  /** The rate to take with the corridor's own Swaps client */
+  rate: SwapRate;
+  quote: RateQuote;
+  /** When the rate stops holding (ISO 8601) */
+  validUntil: string;
+}
+
+/**
+ * rutent's part of a quoted route. When it follows a Swaps part it is an
+ * estimate: it is quoted again once the Swaps part lands, unless it still
+ * holds then.
+ */
+export interface RutentRoutePart {
+  owner: 'rutent';
+  from: RouteEndpoint;
+  to: RouteEndpoint;
+  quote: RutentQuote;
+  firm: boolean;
+}
+
+export type RoutePart = SwapsRoutePart | RutentRoutePart;
+
+export interface RouteQuoteParams {
+  from: RouteEndpoint;
+  to: RouteEndpoint;
+  /** Amount that leaves `from`, in its atoms */
+  amountSrc: string;
+  /**
+   * The user's account rutent's order starts in: at the handover node for a
+   * `swaps-then-rutent` corridor, at `from` for a `rutent` one
+   */
+  fromAccount: string;
+  /** Account the value must arrive at */
+  toAccount: string;
+}
+
+/** One combined price across both parts. */
+export interface RouteQuote {
+  corridor: RouteCorridor;
+  amountSrc: string;
+  /** What arrives at `to`, in its atoms: the price shown to the user */
+  amountDst: string;
+  /** False when a later part will be quoted again */
+  firm: boolean;
+  parts: RoutePart[];
+  fromAccount: string;
+  toAccount: string;
+}
+
+export type RouteContinuation =
+  | {
+      status: 'placed';
+      /** rutent's order, linked to the Swaps order by the caller's records */
+      rutentOrderId: string;
+      /**
+       * The quote the order was placed on, as rutent reports it. It matches
+       * `requested`; after a repeat it names the first order's quote.
+       */
+      placedQuoteId: string;
+      /** The quote this call asked rutent to place */
+      requested: RutentQuote;
+    }
+  | {
+      /**
+       * rutent's new price is worse than the one shown. The value waits in
+       * the user's account until they accept it with `acceptRequote()`.
+       */
+      status: 'needs_acceptance';
+      quote: RutentQuote;
+      shownAmountDst: string;
+    }
+  | {
+      /** rutent offered no route now. The value waits in the user's account. */
+      status: 'no_route';
+    };

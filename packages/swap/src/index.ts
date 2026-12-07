@@ -83,6 +83,28 @@ export type {
   PsePaymentArgs,
 } from './pse/types';
 export { calculateRateQuote } from './quote';
+export type {
+  PlaceRutentPartOptions,
+  RouteClientOptions,
+} from './route/route-client';
+export { RouteClient } from './route/route-client';
+export type {
+  RouteContinuation,
+  RouteCorridor,
+  RouteEndpoint,
+  RoutePart,
+  RoutePartOwner,
+  RouteQuote,
+  RouteQuoteParams,
+  RutentOrderState,
+  RutentOrderStatus,
+  RutentPort,
+  RutentQuote,
+  RutentQuoteRequest,
+  RutentRoutePart,
+  SwapsRates,
+  SwapsRoutePart,
+} from './route/types';
 export { RtpClient } from './rtp/rtp-client';
 export type {
   CreateRtpBaseOrderParams,
