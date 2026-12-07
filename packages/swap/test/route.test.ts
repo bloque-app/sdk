@@ -57,7 +57,7 @@ function rutentQuote(patch: Partial<RutentQuote>): RutentQuote {
     quoteId: 'q1',
     amountIn: '9900000',
     amountOut: '24000000',
-    fee: '100000',
+    feesOnTop: '100000',
     validUntil: '2026-12-01T00:05:00.000Z',
     ...patch,
   };

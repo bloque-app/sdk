@@ -169,7 +169,7 @@ export class RutentIntakeClient implements RutentPort {
         quoteId: [key, shown.order, digest.algorithm, digest.value].join(SEP),
         amountIn: q.amount,
         amountOut: q.price.shown_out,
-        fee: q.price.difference,
+        feesOnTop: q.price.difference,
         // Absent where nothing bounds the quote: the session is the bound.
         validUntil: status.valid_until ?? opened.expires_at,
       },
@@ -216,9 +216,18 @@ export class RutentIntakeClient implements RutentPort {
         };
       case 'cant_proceed':
         return { orderId: id, state: 'cant_proceed', reason: String(s.class) };
-      default:
+      case 'outcome_to_come':
         return { orderId: id, state: 'opened' };
     }
+    // Intake 1.1.0 (additive) adds two later statuses. Read by tag only until
+    // its schemas are published: delivered is done; stuck needs an operator.
+    const later = s as { status: string; class?: unknown };
+    if (later.status === 'delivered')
+      return { orderId: id, state: 'completed' };
+    if (later.status === 'stuck') {
+      return { orderId: id, state: 'stuck', reason: String(later.class) };
+    }
+    throw new RutentProtocolError(`told answered an unknown status`);
   }
 
   private endpoint(node: unknown, e: RouteEndpoint) {

@@ -50,8 +50,12 @@ export interface RutentQuote {
   amountIn: string;
   /** Amount that arrives at the destination, in its atoms */
   amountOut: string;
-  /** rutent's total fee, in destination atoms */
-  fee: string;
+  /**
+   * Charges on top of the providers' own terms, in destination atoms. This is
+   * not the whole cost: the providers' prices are already inside `amountOut`.
+   * What the customer pays is `amountIn` against `amountOut`.
+   */
+  feesOnTop: string;
   /**
    * When the quote stops holding (ISO 8601). Capped by how long the chosen
    * providers hold their price, so it isn't a fixed time.
@@ -67,7 +71,9 @@ export type RutentOrderState =
   | 'completed'
   | 'waiting_for_customer'
   /** It can't proceed; `reason` says why. */
-  | 'cant_proceed';
+  | 'cant_proceed'
+  /** Started but stuck; an operator resolves it. `reason` is its class. */
+  | 'stuck';
 
 export interface RutentOrderStatus {
   orderId: string;

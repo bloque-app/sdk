@@ -12,6 +12,7 @@ import {
   RutentIntakeClient,
   RutentMalformedRequestError,
   RutentNotToldError,
+  RutentProtocolError,
   RutentRefusedError,
   RutentSessionRefusedError,
   RutentTransportError,
@@ -110,7 +111,7 @@ describe('RutentIntakeClient', () => {
     expect(quotes[0]).toMatchObject({
       amountIn: '100000000',
       amountOut: '24775400',
-      fee: '224600',
+      feesOnTop: '224600',
       validUntil: '2026-12-03T15:05:00Z',
     });
   });
@@ -241,6 +242,33 @@ describe('RutentIntakeClient', () => {
       orderId: 'k|o',
       state: 'opened',
     });
+  });
+
+  it("reads intake 1.1.0's delivered and stuck by their tag", async () => {
+    const later = (status: Record<string, unknown>) => ({
+      told: 'exists',
+      order: 'o',
+      status,
+    });
+    const { client } = fake({
+      '/v1/told': [
+        [200, later({ status: 'delivered' })],
+        [200, later({ status: 'stuck', class: 'provider_unresponsive' })],
+        [200, later({ status: 'teleported' })],
+      ],
+    });
+    expect(await client.status('k|o')).toEqual({
+      orderId: 'k|o',
+      state: 'completed',
+    });
+    expect(await client.status('k|o')).toEqual({
+      orderId: 'k|o',
+      state: 'stuck',
+      reason: 'provider_unresponsive',
+    });
+    await expect(client.status('k|o')).rejects.toBeInstanceOf(
+      RutentProtocolError,
+    );
   });
 
   it('answers no quotes when the route has none, an error for other refusals', async () => {
