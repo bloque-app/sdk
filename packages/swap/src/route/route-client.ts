@@ -26,14 +26,23 @@ export interface RouteClientOptions {
 
 /** What placing rutent's part needs. */
 export interface PlaceRutentPartOptions {
-  /** What is in the user's account for rutent's part, in atoms */
+  /**
+   * What rutent's part spends, in atoms. Fix it once per placement, from your
+   * own records (for a Swaps-then-rutent route, what the Swaps order settled;
+   * for a `rutent` corridor, the quoted `amountSrc`), and never from a live
+   * balance read. **Every call for one `idempotencyKey` must carry the same
+   * `amountIn`**: the amount decides which rutent order a re-quote prices, so
+   * two amounts under one key can start two orders. A different amount is a
+   * different placement and needs a different key.
+   */
   amountIn: string;
   /**
-   * Makes the placement safe to retry: rutent places at most one order per
-   * key. Use the Swaps order's id. A retry that picks another quote (the
-   * first expired) is refused rather than placed, so check `rutentStatus()`
-   * before treating a failed placement as not placed. This client never
-   * retries `accept` itself.
+   * Makes the placement safe to retry: one id per placement, issued by your
+   * server (the Swaps order's id), never by an end user. Before it places,
+   * the client asks rutent whether this key, or a quote it was shown, already
+   * started an order, and returns that order if so. Retrying after an error
+   * is safe as long as `amountIn` is the same. This client never retries
+   * `accept` by itself.
    */
   idempotencyKey: string;
   /** The time to judge a quote's validity by */
@@ -97,6 +106,15 @@ function holds(quote: RutentQuote, now: Date): boolean {
  *    their account.
  *
  * No rutent order ever spends more than `amountIn`.
+ *
+ * Keep `RouteQuote` and `RutentQuote` on your server: they carry rutent's
+ * order ids, and the client trusts them as it issued them. Never take one
+ * back from an end user.
+ *
+ * A rutent order lives in a session of at most 15 minutes from `quote()`.
+ * Placing or accepting later than about 14 minutes after it fails closed:
+ * rutent can't route the order any more and the call answers `no_route`,
+ * with nothing placed. Start again with a new `quote()` and a new key.
  *
  * @example
  * ```typescript

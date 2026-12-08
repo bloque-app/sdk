@@ -96,15 +96,19 @@ describe('RutentIntakeClient', () => {
       '/v1/open',
       '/v1/quote',
     ]);
+    // A session id new on every attempt, under the order's key.
+    const session = calls[0].body.session;
+    expect(session).toMatch(/^s\.integrator-order-0001\.[0-9a-f]{32}$/);
+    expect(session.length).toBeLessThanOrEqual(128);
     expect(calls[0].body).toEqual({
-      session: 's.integrator-order-0001',
+      session,
       account: 'acct-1',
       until: '2026-12-03T15:14:00.000Z',
     });
     // The body matches the contract's own fixture, save the session id.
     expect(calls[1].body).toEqual({
       ...fx('open-request-without-needs-or-inputs'),
-      session: 's.integrator-order-0001',
+      session,
     });
     expect(calls[2].body).toEqual({ order: 'ord-26' });
 
@@ -341,6 +345,32 @@ describe('RutentIntakeClient', () => {
     expect(calls.map((c) => c.path)).toEqual(['/v1/told']);
   });
 
+  it('opens nothing when the placement read answers any refusal but no_such_order', async () => {
+    const { client, calls } = fake({
+      '/v1/told': [[200, { not_told: 'not_permitted' }]],
+    });
+    await expect(
+      client.quote({ ...REQUEST, placementKey: 'swaps-order-7' }),
+    ).rejects.toBeInstanceOf(RutentNotToldError);
+    expect(calls.map((c) => c.path)).toEqual(['/v1/told']);
+  });
+
+  it('a quote with no stated validity holds 60 s from when it was told', async () => {
+    const unbounded = fx('told-exists-quoted');
+    delete unbounded.status.valid_until;
+    const { client } = fake({
+      '/v1/quote': [
+        [200, unbounded],
+        [200, unbounded],
+      ],
+    });
+    const quoteId = `k|ord-26|2026-12-03T14:00:00Z|${DIGEST.algorithm}|${DIGEST.value}`;
+    const [q] = await client.requote(quoteId);
+    // From now (15:00), not from the bound the old quote carried (14:00)
+    expect(q.validUntil).toBe('2026-12-03T15:01:00.000Z');
+    expect(q.quoteId.split('|')[2]).toBe('2026-12-03T15:01:00.000Z');
+  });
+
   it('requote() prices the same order again, with no session or open', async () => {
     const { client, calls } = fake({
       '/v1/quote': [[200, fx('told-exists-quoted')]],
@@ -525,7 +555,7 @@ describe('RutentIntakeClient', () => {
     expect(calls[0].body.holder).toBe('party-9');
     expect(calls[1].body).toEqual({
       ...withNeeds,
-      session: 's.integrator-order-0002',
+      session: calls[0].body.session,
     });
   });
 });

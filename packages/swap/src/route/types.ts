@@ -49,7 +49,10 @@ export interface RutentQuoteRequest {
   placementKey?: string;
 }
 
-/** One of rutent's quotes for an order request. */
+/**
+ * One of rutent's quotes for an order request. Server-side only: `quoteId`
+ * names a rutent order, and it is trusted as issued.
+ */
 export interface RutentQuote {
   quoteId: string;
   /** Amount that leaves the origin, in its atoms */
@@ -64,7 +67,8 @@ export interface RutentQuote {
   feesOnTop: string;
   /**
    * When the quote stops holding (ISO 8601). Capped by how long the chosen
-   * providers hold their price, so it isn't a fixed time.
+   * providers hold their price, so it isn't a fixed time. When rutent states
+   * none, 60 s from when it was told.
    */
   validUntil: string;
 }
@@ -96,14 +100,11 @@ export interface RutentOrderStatus {
 export interface RutentPort {
   quote(request: RutentQuoteRequest): Promise<RutentQuote[]>;
   /**
-   * Places the order for a quote. rutent must place at most one order per
-   * `idempotencyKey`: a repeat with the same key and quote returns the first
-   * order, and the same key with another quote is refused (throws). Either
-   * way a retry after a timeout never spends the account twice. It answers
-   * with the quote the order was placed on.
-   *
-   * rutent's order intake adds this key in its M4 (T-030-02); until then no
-   * real transport honours it, so never retry `accept` automatically.
+   * Places the order for a quote. A repeat on the same quote returns the
+   * same order: rutent starts an order at most once. RouteClient calls
+   * `placed()` first, so a retry after a lost answer reads the first order
+   * back instead of placing another. It answers with the quote the order was
+   * placed on.
    */
   accept(
     quoteId: string,
@@ -199,8 +200,10 @@ export type RouteContinuation =
       /** rutent's order, linked to the Swaps order by the caller's records */
       rutentOrderId: string;
       /**
-       * The quote the order was placed on, as rutent reports it. It matches
-       * `requested`; after a repeat it names the first order's quote.
+       * The quote the order was placed on. It matches `requested`; after a
+       * repeat it names the first order's quote. Read back under the
+       * placement's own key, where rutent doesn't tell the digest, it is the
+       * order's id instead.
        */
       placedQuoteId: string;
       /** The quote this call asked rutent to place */

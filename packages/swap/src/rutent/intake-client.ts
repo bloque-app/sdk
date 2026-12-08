@@ -37,6 +37,13 @@ const NO_ROUTE = new Set(['no_route_for_amount', 'no_route_right_now']);
 
 const SEP = '|';
 
+/**
+ * How long a quote holds when rutent states no validity (its contract allows
+ * that). The bound only decides when this client quotes again: intake 1.0.0's
+ * `accept` doesn't read validity, and a re-quote prices the same order.
+ */
+const UNSTATED_VALIDITY_SECONDS = 60;
+
 /** Statuses of an order that has started: accept placed it. */
 const STARTED = new Set(['accepted', 'delivered', 'stuck']);
 
@@ -80,9 +87,11 @@ function split(id: string, parts: number, what: string): string[] {
  * `RutentPort` over rutent's intake contract 1.0.0 (mutual TLS, Node only).
  *
  * - `quote()`: `open_session`, `open`, `quote`. The key is fresh for a quote
- *   shown, and the placement's own key (`placementKey`) for a re-quote, so a
- *   retried re-quote reopens the same order. The quote's id carries what
- *   `accept` needs: `key|order|algorithm|digest`. Opaque.
+ *   shown. With `placementKey` it is the placement's own key: `told` first,
+ *   and the order is opened only if it doesn't exist yet, so a retry quotes
+ *   the same order again. The quote's id carries what `accept` needs:
+ *   `key|order|validUntil|algorithm|digest`. Opaque; keep it server-side.
+ * - `requote()`: `quote` on the order a quote id names.
  * - `accept()`: `accept` with the digest exactly as told. Safe to repeat; an
  *   order that has started (accepted, delivered, stuck) reads as placed.
  *   The id it returns is `key|order`, so `status()` can `told` by key.
@@ -139,13 +148,12 @@ export class RutentIntakeClient implements RutentPort {
       const prior = await this.call('told', { key });
       if (prior.not_told !== 'no_such_order') {
         const told = this.existing(prior, 'told');
-        if (!told) return [];
         if (STARTED.has(told.status?.status)) {
           throw new RutentProtocolError(
             'an order is already placed under this placement key',
           );
         }
-        return this.quoteOrder(key, told.order, this.now().toISOString());
+        return this.quoteOrder(key, told.order);
       }
       return this.openAndQuote(key, corridor, request);
     }
@@ -153,8 +161,8 @@ export class RutentIntakeClient implements RutentPort {
   }
 
   async requote(quoteId: string): Promise<RutentQuote[]> {
-    const { key, order, bound } = parseQuoteId(quoteId);
-    return this.quoteOrder(key, order, bound);
+    const { key, order } = parseQuoteId(quoteId);
+    return this.quoteOrder(key, order);
   }
 
   private async openAndQuote(
@@ -162,7 +170,12 @@ export class RutentIntakeClient implements RutentPort {
     corridor: RutentCorridorConfig,
     request: RutentQuoteRequest,
   ): Promise<RutentQuote[]> {
-    const session = `s.${key}`;
+    // A new session id on every attempt: rutent refuses a known session id
+    // with another `until`, so a retry after a failed `open` would otherwise
+    // be refused for good. No order exists under the key yet; two first
+    // attempts at once get `conflicting` on `open`, and their retry finds
+    // the order with `told`.
+    const session = `s.${key}.${randomUUID().replaceAll('-', '')}`;
     const until = new Date(this.now().getTime() + this.ttl * 1000);
     const opened = await this.call('open_session', {
       session,
@@ -215,23 +228,25 @@ export class RutentIntakeClient implements RutentPort {
         'an order is already placed under this placement key',
       );
     }
-    return this.quoteOrder(key, order.order, String(opened.expires_at));
+    return this.quoteOrder(key, order.order);
   }
 
   /** `quote` on an order: a new quote on the same order, never a new order. */
-  private async quoteOrder(
-    key: string,
-    order: string,
-    bound: string,
-  ): Promise<RutentQuote[]> {
+  private async quoteOrder(key: string, order: string): Promise<RutentQuote[]> {
     const shown = this.existing(await this.call('quote', { order }), 'quote');
     if (!shown) return [];
     const status = shown.status;
     if (status.status !== 'quoted') this.notQuoted(status);
     const digest: Digest = status.digest;
     const q = status.quote;
-    // Absent where nothing bounds the quote: the session is the bound.
-    const validUntil = status.valid_until ?? bound;
+    // Absent when rutent states no validity: a short bound from now, so the
+    // price can be accepted before this client quotes again.
+    const validUntil =
+      status.valid_until ??
+      new Date(
+        this.now().getTime() +
+          Math.min(this.ttl, UNSTATED_VALIDITY_SECONDS) * 1000,
+      ).toISOString();
     return [
       {
         quoteId: [

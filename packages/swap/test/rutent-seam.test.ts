@@ -44,7 +44,12 @@ type Clock = { t: number };
 
 function rutent(
   clock: Clock,
-  opts: { quoteTtlMs?: number; shownOut?: () => string } = {},
+  opts: {
+    quoteTtlMs?: number;
+    shownOut?: () => string;
+    /** rutent states no validity on its quotes (its contract allows it) */
+    noValidity?: boolean;
+  } = {},
 ) {
   const sessions = new Map<string, { account: string; until: string }>();
   const byKey = new Map<
@@ -65,6 +70,8 @@ function rutent(
   const hooks: {
     beforeAccept?: (order: string) => Promise<void>;
     loseAccept?: (order: string) => 'before' | 'after' | undefined;
+    /** answer `open` with an HTTP failure, after its session opened */
+    failOpen?: () => boolean;
   } = {};
   const answer = (o: unknown) => ({ status: 200, body: JSON.stringify(o) });
   const exists = (k: string) => {
@@ -89,6 +96,7 @@ function rutent(
         });
       }
       case '/v1/open': {
+        if (hooks.failOpen?.()) return { status: 503, body: 'down' };
         const { key, ...rest } = b;
         const body = JSON.stringify(rest);
         const e = byKey.get(key);
@@ -117,9 +125,11 @@ function rutent(
         q.quote.price.amount_in = e.amount;
         if (opts.shownOut) q.quote.price.shown_out = opts.shownOut();
         q.digest = { algorithm: 'sha-256', value: digest };
-        q.valid_until = new Date(
-          clock.t + (opts.quoteTtlMs ?? 60_000),
-        ).toISOString();
+        if (opts.noValidity) delete q.valid_until;
+        else
+          q.valid_until = new Date(
+            clock.t + (opts.quoteTtlMs ?? 60_000),
+          ).toISOString();
         e.status = q;
         e.digest = digest;
         return answer(exists(key));
@@ -314,5 +324,56 @@ describe('RouteClient over the intake client, against a stateful rutent', () => 
     expect(r.acceptedOrders).toHaveLength(1);
     expect(r.byKey.size).toBe(1); // the shown order, priced again; no other
     expect(orderOf(ra)).toBe(orderOf(b));
+  });
+  it('an open that failed after its session opened: the retry opens again and places one order', async () => {
+    const clock = { t: Date.parse('2026-12-08T15:00:00Z') };
+    const { r, route } = setup(clock);
+    const quote = await route.quote(PARAMS);
+    let first = true;
+    r.hooks.failOpen = () => {
+      if (!first) return false;
+      first = false;
+      return true;
+    };
+    const opts = {
+      amountIn: '99999999', // what arrived differs: the placement's own order
+      idempotencyKey: 'swaps-order-5',
+      now: new Date(clock.t),
+    };
+    await expect(route.placeRutentPart(quote, opts)).rejects.toThrow('503');
+    for (const step of [1000, 1000]) {
+      clock.t += step; // a later `until` on each try
+      const again = await route.placeRutentPart(quote, {
+        ...opts,
+        now: new Date(clock.t),
+      });
+      expect(again.status).toBe('placed');
+    }
+    expect(r.acceptedOrders).toHaveLength(1);
+  });
+
+  it('a worse price with no stated validity can still be accepted', async () => {
+    const clock = { t: Date.parse('2026-12-08T15:00:00Z') };
+    let out = 24775400;
+    const { r, route } = setup(clock, {
+      noValidity: true,
+      shownOut: () => String(out--),
+    });
+    const quote = await route.quote(PARAMS);
+    clock.t += 61_000; // past the 60 s the shown quote holds
+    const opts = {
+      amountIn: '100000000',
+      idempotencyKey: 'swaps-order-6',
+      now: new Date(clock.t),
+    };
+    const c = await route.placeRutentPart(quote, opts);
+    expect(c.status).toBe('needs_acceptance');
+    clock.t += 1000; // the user accepts a second later
+    const placed = await route.acceptRequote(quote, shownQuote(c), {
+      ...opts,
+      now: new Date(clock.t),
+    });
+    expect(placed.status).toBe('placed');
+    expect(r.acceptedOrders).toHaveLength(1);
   });
 });
