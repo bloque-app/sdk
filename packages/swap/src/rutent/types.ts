@@ -67,6 +67,11 @@ export interface RutentIntakeOptions {
   key?: string | Buffer;
   /** CA that signed rutent's server certificate (PEM) */
   ca?: string | Buffer;
+  /**
+   * The server name to check rutent's certificate against, when `baseUrl`
+   * names another host (a local port-forward, for one)
+   */
+  servername?: string;
   corridors: RutentCorridorConfig[];
   /** How long a session may live. Default 1800 */
   sessionTtlSeconds?: number;

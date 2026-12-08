@@ -1,4 +1,4 @@
-import { request } from 'node:https';
+import { Agent, request } from 'node:https';
 import { RutentTransportError } from './errors';
 import type { RutentIntakeOptions, RutentTransport } from './types';
 
@@ -6,13 +6,23 @@ import type { RutentIntakeOptions, RutentTransport } from './types';
 export function httpsTransport(
   options: Pick<
     RutentIntakeOptions,
-    'baseUrl' | 'cert' | 'key' | 'ca' | 'timeoutMs'
+    'baseUrl' | 'cert' | 'key' | 'ca' | 'timeoutMs' | 'servername'
   >,
 ): RutentTransport {
   const base = new URL(options.baseUrl);
   if (base.protocol !== 'https:') {
     throw new RutentTransportError('any', 'baseUrl must be https');
   }
+  // Its own pool: a shared one could hand this client a connection another
+  // client (other certificate, other CA) opened. The server is always checked.
+  const agent = new Agent({
+    keepAlive: true,
+    cert: options.cert,
+    key: options.key,
+    ca: options.ca,
+    rejectUnauthorized: true,
+    ...(options.servername ? { servername: options.servername } : {}),
+  });
   return (path, body) =>
     new Promise((resolve, reject) => {
       const req = request(
@@ -25,6 +35,9 @@ export function httpsTransport(
           cert: options.cert,
           key: options.key,
           ca: options.ca,
+          rejectUnauthorized: true,
+          ...(options.servername ? { servername: options.servername } : {}),
+          agent,
           timeout: options.timeoutMs ?? 30_000,
           headers: {
             'content-type': 'application/json',

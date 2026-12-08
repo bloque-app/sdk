@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { BloqueConfigError } from '@bloque/sdk-core';
 import type {
   RouteEndpoint,
@@ -37,6 +37,20 @@ const NO_ROUTE = new Set(['no_route_for_amount', 'no_route_right_now']);
 
 const SEP = '|';
 
+/** Statuses of an order that has started: accept placed it. */
+const STARTED = new Set(['accepted', 'delivered', 'stuck']);
+
+/**
+ * The intake key for a placement: the same for every retry of one placement,
+ * inside intake's identifier grammar (1–128 of `A-Z a-z 0-9 . _ : -`).
+ */
+export function placementKey(idempotencyKey: string): string {
+  if (!idempotencyKey) {
+    throw new BloqueConfigError('idempotencyKey is required');
+  }
+  return `p-${createHash('sha256').update(idempotencyKey).digest('hex')}`;
+}
+
 const parseAsset = (asset: string) => {
   const [id, decimals] = asset.split('/');
   if (!id || decimals === undefined || !/^\d+$/.test(decimals)) {
@@ -59,14 +73,16 @@ function split(id: string, parts: number, what: string): string[] {
 /**
  * `RutentPort` over rutent's intake contract 1.0.0 (mutual TLS, Node only).
  *
- * - `quote()`: `open_session`, `open` under a fresh key, `quote`. The quote's
- *   id carries what `accept` needs: `key|order|algorithm|digest`. Opaque.
- * - `accept()`: `accept` with the digest exactly as told. Safe to repeat.
+ * - `quote()`: `open_session`, `open`, `quote`. The key is fresh for a quote
+ *   shown, and the placement's own key (`placementKey`) for a re-quote, so a
+ *   retried re-quote reopens the same order. The quote's id carries what
+ *   `accept` needs: `key|order|algorithm|digest`. Opaque.
+ * - `accept()`: `accept` with the digest exactly as told. Safe to repeat; an
+ *   order that has started (accepted, delivered, stuck) reads as placed.
  *   The id it returns is `key|order`, so `status()` can `told` by key.
+ * - `placed()`: `told` under the placement's key and each quote's key; the
+ *   first order that has started is the placement.
  * - `status()`: `told` by key.
- *
- * The idempotency key of the port is not sent: in intake the key lives only in
- * `open`, and the key made at `quote()` time anchors the order.
  */
 export class RutentIntakeClient implements RutentPort {
   private readonly send: RutentTransport;
@@ -103,7 +119,9 @@ export class RutentIntakeClient implements RutentPort {
         `No rutent corridor configured for ${request.from.medium} to ${request.to.medium}`,
       );
     }
-    const key = this.newKey();
+    const key = request.placementKey
+      ? placementKey(request.placementKey)
+      : this.newKey();
     const session = `s.${key}`;
 
     const until = new Date(this.now().getTime() + this.ttl * 1000);
@@ -153,6 +171,13 @@ export class RutentIntakeClient implements RutentPort {
     });
     const order = this.existing(open, 'open');
     if (!order) return [];
+    if (STARTED.has(order.status?.status)) {
+      // The same placement, opened and accepted before (a lost answer):
+      // never quote it again. RouteClient reads it back with placed().
+      throw new RutentProtocolError(
+        'an order is already placed under this placement key',
+      );
+    }
 
     const shown = this.existing(
       await this.call('quote', { order: order.order }),
@@ -189,10 +214,35 @@ export class RutentIntakeClient implements RutentPort {
       throw new RutentProtocolError('accept answered a refusal with no order');
     }
     const status = told.status;
-    if (status.status === 'accepted') {
+    // A repeat on an order that has started (accepted, then delivered or
+    // stuck) is the same placement, not a failed one.
+    if (STARTED.has(status.status)) {
       return { orderId: [key, told.order].join(SEP), quoteId };
     }
     return this.notAccepted(status);
+  }
+
+  async placed(options: {
+    idempotencyKey: string;
+    quoteIds: string[];
+  }): Promise<{ orderId: string; quoteId: string } | undefined> {
+    const candidates = new Map<string, string | undefined>();
+    candidates.set(placementKey(options.idempotencyKey), undefined);
+    for (const quoteId of options.quoteIds) {
+      const [key] = split(quoteId, 4, 'quoteId');
+      candidates.set(key, quoteId);
+    }
+    for (const [key, quoteId] of candidates) {
+      const answer = await this.call('told', { key });
+      if (answer.not_told === 'no_such_order') continue;
+      const told = this.existing(answer, 'told');
+      if (!told || !STARTED.has(told.status?.status)) continue;
+      const orderId = [key, told.order].join(SEP);
+      // Under the placement key the quote's digest isn't known: the order's
+      // own id stands for it.
+      return { orderId, quoteId: quoteId ?? orderId };
+    }
+    return undefined;
   }
 
   async status(orderId: string): Promise<RutentOrderStatus> {

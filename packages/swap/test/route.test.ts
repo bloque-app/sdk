@@ -90,6 +90,12 @@ function fakeRutent(answers: RutentQuote[][]) {
       return { orderId: `order-${quoteId}`, quoteId };
     },
     status: async (orderId) => ({ orderId, state: 'in_progress' }),
+    // What rutent's told would show: an order this key already placed.
+    placed: async ({ idempotencyKey }) => {
+      const i = keys.indexOf(idempotencyKey);
+      if (i < 0) return undefined;
+      return { orderId: `order-${accepted[i]}`, quoteId: accepted[i] };
+    },
   };
   return { port, asked, accepted, keys };
 }
@@ -397,7 +403,7 @@ describe('RouteClient.placeRutentPart', () => {
     expect(rutent.accepted).toEqual(['q1']); // one order
   });
 
-  it('a retry that picks another quote is refused, never placed twice', async () => {
+  it('a retry after a lost answer reads the first order back, never placing twice', async () => {
     const { route, rutent, quote } = await quoted([
       [rutentQuote({ quoteId: 'q7', amountOut: '24000002' })],
     ]);
@@ -407,14 +413,31 @@ describe('RouteClient.placeRutentPart', () => {
       now: BEFORE,
     });
     // the caller missed the answer; on retry the first quote has expired
-    await expect(
-      route.placeRutentPart(quote, {
+    expect(
+      await route.placeRutentPart(quote, {
         amountIn: '9900000',
         idempotencyKey: KEY,
         now: AFTER,
       }),
-    ).rejects.toThrow('another quote');
+    ).toMatchObject({
+      status: 'placed',
+      rutentOrderId: 'order-q1',
+      placedQuoteId: 'q1',
+    });
     expect(rutent.accepted).toEqual(['q1']); // still one order
+    expect(rutent.asked).toHaveLength(1); // and no re-quote
+  });
+
+  it('a re-quote carries the placement key', async () => {
+    const { route, rutent, quote } = await quoted([
+      [rutentQuote({ quoteId: 'q7', amountOut: '24000002' })],
+    ]);
+    await route.placeRutentPart(quote, {
+      amountIn: '9900000',
+      idempotencyKey: KEY,
+      now: AFTER,
+    });
+    expect(rutent.asked.at(-1)?.placementKey).toBe(KEY);
   });
 
   it('no route now leaves the value where it is', async () => {

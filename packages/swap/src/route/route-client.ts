@@ -200,6 +200,12 @@ export class RouteClient {
     const available = positiveAtoms('amountIn', options.amountIn);
     const now = options.now ?? new Date();
 
+    const prior = await this.alreadyPlaced(
+      part.quote,
+      [part.quote.quoteId],
+      options.idempotencyKey,
+    );
+    if (prior) return prior;
     if (atoms(part.quote.amountIn) === available && holds(part.quote, now)) {
       return this.place(part.quote, options.idempotencyKey);
     }
@@ -227,6 +233,12 @@ export class RouteClient {
         'This quote spends more than is in the account for this route',
       );
     }
+    const prior = await this.alreadyPlaced(
+      quote,
+      [part.quote.quoteId, quote.quoteId],
+      options.idempotencyKey,
+    );
+    if (prior) return prior;
     if (holds(quote, now)) return this.place(quote, options.idempotencyKey);
     return this.requote(route, part, available, options.idempotencyKey);
   }
@@ -259,6 +271,7 @@ export class RouteClient {
         amount: available.toString(),
         fromAccount: route.fromAccount,
         toAccount: route.toAccount,
+        placementKey: idempotencyKey,
       }),
       available,
     );
@@ -270,6 +283,25 @@ export class RouteClient {
       status: 'needs_acceptance',
       quote: fresh,
       shownAmountDst: route.amountDst,
+    };
+  }
+
+  /** A placement this key (or these quotes) already made, read back. */
+  private async alreadyPlaced(
+    requested: RutentQuote,
+    quoteIds: string[],
+    idempotencyKey: string,
+  ): Promise<RouteContinuation | undefined> {
+    if (!idempotencyKey) {
+      throw new BloqueConfigError('idempotencyKey is required');
+    }
+    const prior = await this.rutent.placed({ idempotencyKey, quoteIds });
+    if (!prior) return undefined;
+    return {
+      status: 'placed',
+      rutentOrderId: prior.orderId,
+      placedQuoteId: prior.quoteId,
+      requested,
     };
   }
 

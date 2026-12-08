@@ -1,6 +1,6 @@
 export * from './errors';
 export { httpsTransport } from './https-transport';
-export { RutentIntakeClient } from './intake-client';
+export { placementKey, RutentIntakeClient } from './intake-client';
 export type {
   HttpsAnswer,
   RutentCorridorConfig,

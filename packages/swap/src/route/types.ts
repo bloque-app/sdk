@@ -41,6 +41,12 @@ export interface RutentQuoteRequest {
   toAccount: string;
   /** Least the customer accepts at `to`, in its atoms */
   floor?: string;
+  /**
+   * Set when quoting to place (a re-quote): the placement's idempotency key
+   * (the Swaps order's id). rutent opens at most one order under it, so a
+   * retried re-quote returns the same order instead of opening another.
+   */
+  placementKey?: string;
 }
 
 /** One of rutent's quotes for an order request. */
@@ -104,6 +110,16 @@ export interface RutentPort {
     options: { idempotencyKey: string },
   ): Promise<{ orderId: string; quoteId: string }>;
   status(orderId: string): Promise<RutentOrderStatus>;
+  /**
+   * The order already placed for this placement, if any: one under the
+   * placement's key, or one opened for any of `quoteIds` that rutent has
+   * accepted (or later delivered, or stuck). RouteClient asks this before it
+   * places, so a lost answer or a duplicate call never places a second order.
+   */
+  placed(options: {
+    idempotencyKey: string;
+    quoteIds: string[];
+  }): Promise<{ orderId: string; quoteId: string } | undefined>;
 }
 
 /** What the route client needs from Swaps: its live rates. */
