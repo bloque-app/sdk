@@ -73,7 +73,7 @@ export interface RutentIntakeOptions {
    */
   servername?: string;
   corridors: RutentCorridorConfig[];
-  /** How long a session may live. Default 1800 */
+  /** How long a session may live, at most 900 (rutent's bound). Default 840 */
   sessionTtlSeconds?: number;
   /** Extra attempts after `unavailable`. Default 2 */
   retries?: number;

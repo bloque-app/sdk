@@ -240,7 +240,8 @@ export class RouteClient {
     );
     if (prior) return prior;
     if (holds(quote, now)) return this.place(quote, options.idempotencyKey);
-    return this.requote(route, part, available, options.idempotencyKey);
+    // Expired: a new price on this quote's own order, never another order.
+    return this.requote(route, part, available, options.idempotencyKey, quote);
   }
 
   /** rutent's order status. Swaps' part is read from Swaps (`listOrders`). */
@@ -261,20 +262,27 @@ export class RouteClient {
     part: RutentRoutePart,
     available: bigint,
     idempotencyKey: string,
+    anchor?: RutentQuote,
   ): Promise<RouteContinuation> {
-    // No floor in the request: rutent drops every candidate below a floor,
-    // and a worse price must still reach the user to accept or not.
-    const fresh = best(
-      await this.rutent.quote({
-        from: part.from,
-        to: part.to,
-        amount: available.toString(),
-        fromAccount: route.fromAccount,
-        toAccount: route.toAccount,
-        placementKey: idempotencyKey,
-      }),
-      available,
-    );
+    // Which order: the one shown, re-priced, while the amount is the same
+    // (a slow accept of the shown quote can then never start a second
+    // order); a placement's own order when what arrived differs. No floor in
+    // the request: rutent drops every candidate below a floor, and a worse
+    // price must still reach the user to accept or not.
+    const same =
+      anchor ??
+      (atoms(part.quote.amountIn) === available ? part.quote : undefined);
+    const quotes = same
+      ? await this.rutent.requote(same.quoteId)
+      : await this.rutent.quote({
+          from: part.from,
+          to: part.to,
+          amount: available.toString(),
+          fromAccount: route.fromAccount,
+          toAccount: route.toAccount,
+          placementKey: idempotencyKey,
+        });
+    const fresh = best(quotes, available);
     if (!fresh) return { status: 'no_route' };
     if (atoms(fresh.amountOut) >= atoms(route.amountDst)) {
       return this.place(fresh, idempotencyKey);

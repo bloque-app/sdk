@@ -62,6 +62,12 @@ const parseAsset = (asset: string) => {
 const same = (a: RouteEndpoint, b: RouteEndpoint) =>
   a.medium === b.medium && a.asset === b.asset;
 
+/** A quote id: `key|order|bound|algorithm|digest`, as `quoteOrder` made it. */
+function parseQuoteId(quoteId: string) {
+  const [key, order, bound, algorithm, value] = split(quoteId, 5, 'quoteId');
+  return { key, order, bound, algorithm, value };
+}
+
 function split(id: string, parts: number, what: string): string[] {
   const out = id.split(SEP);
   if (out.length !== parts || out.some((p) => !p)) {
@@ -104,7 +110,13 @@ export class RutentIntakeClient implements RutentPort {
         return httpsTransport(options);
       })();
     this.corridors = options.corridors;
-    this.ttl = options.sessionTtlSeconds ?? 1800;
+    // rutent's policy bounds a session to 15 minutes; keep a margin for clocks.
+    this.ttl = options.sessionTtlSeconds ?? 840;
+    if (!(this.ttl > 0 && this.ttl <= 900)) {
+      throw new BloqueConfigError(
+        'sessionTtlSeconds must be between 1 and 900 (rutent bounds a session to 15 minutes)',
+      );
+    }
     this.retries = options.retries ?? 2;
     this.newKey = options.newKey ?? (() => `sdk-${randomUUID()}`);
     this.now = options.now ?? (() => new Date());
@@ -119,11 +131,38 @@ export class RutentIntakeClient implements RutentPort {
         `No rutent corridor configured for ${request.from.medium} to ${request.to.medium}`,
       );
     }
-    const key = request.placementKey
-      ? placementKey(request.placementKey)
-      : this.newKey();
-    const session = `s.${key}`;
+    if (request.placementKey) {
+      // A placement's own order: open it once. A retry finds it and quotes it
+      // again, with no second session (rutent refuses a repeated session id
+      // with another `until`).
+      const key = placementKey(request.placementKey);
+      const prior = await this.call('told', { key });
+      if (prior.not_told !== 'no_such_order') {
+        const told = this.existing(prior, 'told');
+        if (!told) return [];
+        if (STARTED.has(told.status?.status)) {
+          throw new RutentProtocolError(
+            'an order is already placed under this placement key',
+          );
+        }
+        return this.quoteOrder(key, told.order, this.now().toISOString());
+      }
+      return this.openAndQuote(key, corridor, request);
+    }
+    return this.openAndQuote(this.newKey(), corridor, request);
+  }
 
+  async requote(quoteId: string): Promise<RutentQuote[]> {
+    const { key, order, bound } = parseQuoteId(quoteId);
+    return this.quoteOrder(key, order, bound);
+  }
+
+  private async openAndQuote(
+    key: string,
+    corridor: RutentCorridorConfig,
+    request: RutentQuoteRequest,
+  ): Promise<RutentQuote[]> {
+    const session = `s.${key}`;
     const until = new Date(this.now().getTime() + this.ttl * 1000);
     const opened = await this.call('open_session', {
       session,
@@ -172,31 +211,40 @@ export class RutentIntakeClient implements RutentPort {
     const order = this.existing(open, 'open');
     if (!order) return [];
     if (STARTED.has(order.status?.status)) {
-      // The same placement, opened and accepted before (a lost answer):
-      // never quote it again. RouteClient reads it back with placed().
       throw new RutentProtocolError(
         'an order is already placed under this placement key',
       );
     }
+    return this.quoteOrder(key, order.order, String(opened.expires_at));
+  }
 
-    const shown = this.existing(
-      await this.call('quote', { order: order.order }),
-      'quote',
-    );
+  /** `quote` on an order: a new quote on the same order, never a new order. */
+  private async quoteOrder(
+    key: string,
+    order: string,
+    bound: string,
+  ): Promise<RutentQuote[]> {
+    const shown = this.existing(await this.call('quote', { order }), 'quote');
     if (!shown) return [];
     const status = shown.status;
     if (status.status !== 'quoted') this.notQuoted(status);
-
     const digest: Digest = status.digest;
     const q = status.quote;
+    // Absent where nothing bounds the quote: the session is the bound.
+    const validUntil = status.valid_until ?? bound;
     return [
       {
-        quoteId: [key, shown.order, digest.algorithm, digest.value].join(SEP),
+        quoteId: [
+          key,
+          shown.order,
+          validUntil,
+          digest.algorithm,
+          digest.value,
+        ].join(SEP),
         amountIn: q.amount,
         amountOut: q.price.shown_out,
         feesOnTop: q.price.difference,
-        // Absent where nothing bounds the quote: the session is the bound.
-        validUntil: status.valid_until ?? opened.expires_at,
+        validUntil,
       },
     ];
   }
@@ -205,7 +253,7 @@ export class RutentIntakeClient implements RutentPort {
     quoteId: string,
     _options: { idempotencyKey: string },
   ): Promise<{ orderId: string; quoteId: string }> {
-    const [key, order, algorithm, value] = split(quoteId, 4, 'quoteId');
+    const { key, order, algorithm, value } = parseQuoteId(quoteId);
     const told = this.existing(
       await this.call('accept', { order, quote: { algorithm, value } }),
       'accept',
@@ -229,7 +277,7 @@ export class RutentIntakeClient implements RutentPort {
     const candidates = new Map<string, string | undefined>();
     candidates.set(placementKey(options.idempotencyKey), undefined);
     for (const quoteId of options.quoteIds) {
-      const [key] = split(quoteId, 4, 'quoteId');
+      const { key } = parseQuoteId(quoteId);
       candidates.set(key, quoteId);
     }
     for (const [key, quoteId] of candidates) {

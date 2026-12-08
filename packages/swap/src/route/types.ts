@@ -42,9 +42,9 @@ export interface RutentQuoteRequest {
   /** Least the customer accepts at `to`, in its atoms */
   floor?: string;
   /**
-   * Set when quoting to place (a re-quote): the placement's idempotency key
-   * (the Swaps order's id). rutent opens at most one order under it, so a
-   * retried re-quote returns the same order instead of opening another.
+   * Set when a placement needs a new order (what arrived differs from the
+   * quote shown): the placement's idempotency key (the Swaps order's id).
+   * rutent opens at most one order under it; a retry quotes that same order.
    */
   placementKey?: string;
 }
@@ -109,6 +109,12 @@ export interface RutentPort {
     quoteId: string,
     options: { idempotencyKey: string },
   ): Promise<{ orderId: string; quoteId: string }>;
+  /**
+   * Quotes again the order `quoteId` belongs to: a new price on the same
+   * order, never a new order. Used when a quote shown has expired, so a slow
+   * accept of the old quote and the new one can only ever start one order.
+   */
+  requote(quoteId: string): Promise<RutentQuote[]>;
   status(orderId: string): Promise<RutentOrderStatus>;
   /**
    * The order already placed for this placement, if any: one under the

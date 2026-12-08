@@ -99,7 +99,7 @@ describe('RutentIntakeClient', () => {
     expect(calls[0].body).toEqual({
       session: 's.integrator-order-0001',
       account: 'acct-1',
-      until: '2026-12-03T15:30:00.000Z',
+      until: '2026-12-03T15:14:00.000Z',
     });
     // The body matches the contract's own fixture, save the session id.
     expect(calls[1].body).toEqual({
@@ -158,7 +158,9 @@ describe('RutentIntakeClient', () => {
     const { client } = fake(replies);
     const [quote] = await client.quote(REQUEST);
     expect(
-      quote.quoteId.startsWith('integrator-order-0001|ord-26|sha-256|'),
+      quote.quoteId.startsWith(
+        'integrator-order-0001|ord-26|2026-12-03T15:05:00Z|sha-256|',
+      ),
     ).toBe(true);
   });
 
@@ -283,7 +285,7 @@ describe('RutentIntakeClient', () => {
         started({ status: 'stuck', class: 'provider_unresponsive' }) as Reply,
       ],
     });
-    const quoteId = `k|ord-26|${DIGEST.algorithm}|${DIGEST.value}`;
+    const quoteId = `k|ord-26|2026-12-03T15:05:00Z|${DIGEST.algorithm}|${DIGEST.value}`;
     for (let i = 0; i < 2; i++) {
       expect(
         await client.accept(quoteId, { idempotencyKey: 'swaps-1' }),
@@ -291,50 +293,77 @@ describe('RutentIntakeClient', () => {
     }
   });
 
-  it('a re-quote opens under the placement key, the same on every retry', async () => {
+  it('a placement opens its own order once; a retry quotes that order, no second session', async () => {
     const a = happy();
-    a['/v1/open_session'].push([200, fx('session-told-opened')]);
-    a['/v1/open'].push([
-      200,
-      {
-        told: 'exists',
-        order: 'ord-26',
-        status: { status: 'outcome_to_come' },
-      },
-    ]);
+    a['/v1/told'] = [
+      [200, { not_told: 'no_such_order' }],
+      [200, fx('told-exists-quoted')],
+    ];
     a['/v1/quote'].push([200, fx('told-exists-quoted')]);
     const { client, calls } = fake(a);
     const placing = { ...REQUEST, placementKey: 'swaps-order-7' };
     await client.quote(placing);
     await client.quote(placing);
-    const keys = calls
-      .filter((c) => c.path === '/v1/open')
-      .map((c) => c.body.key);
-    expect(keys).toEqual([
-      placementKey('swaps-order-7'),
-      placementKey('swaps-order-7'),
+    expect(calls.map((c) => c.path)).toEqual([
+      '/v1/told',
+      '/v1/open_session',
+      '/v1/open',
+      '/v1/quote',
+      '/v1/told',
+      '/v1/quote',
     ]);
-    expect(keys[0]).toMatch(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/);
-    expect(placementKey('swaps-order-8')).not.toBe(keys[0]);
+    const key = placementKey('swaps-order-7');
+    expect(calls[0].body).toEqual({ key });
+    expect(calls[2].body.key).toBe(key);
+    expect(calls[4].body).toEqual({ key });
+    // The key is the placement's id hashed, inside intake's grammar
+    expect(key).toMatch(/^p-[0-9a-f]{64}$/);
+    expect(key).not.toContain('swaps-order-7');
+    expect(placementKey('swaps-order-8')).not.toBe(key);
   });
 
   it('never quotes again an order its placement key already started', async () => {
-    const a = happy();
-    a['/v1/open'] = [
-      [
-        200,
-        {
-          told: 'exists',
-          order: 'ord-26',
-          status: { status: 'accepted', acceptance: 'acc-1' },
-        },
+    const { client, calls } = fake({
+      '/v1/told': [
+        [
+          200,
+          {
+            told: 'exists',
+            order: 'ord-26',
+            status: { status: 'accepted', acceptance: 'acc-1' },
+          },
+        ],
       ],
-    ];
-    const { client, calls } = fake(a);
+    });
     await expect(
       client.quote({ ...REQUEST, placementKey: 'swaps-order-7' }),
     ).rejects.toBeInstanceOf(RutentProtocolError);
-    expect(calls.some((c) => c.path === '/v1/quote')).toBe(false);
+    expect(calls.map((c) => c.path)).toEqual(['/v1/told']);
+  });
+
+  it('requote() prices the same order again, with no session or open', async () => {
+    const { client, calls } = fake({
+      '/v1/quote': [[200, fx('told-exists-quoted')]],
+    });
+    const quoteId = `k|ord-26|2026-12-03T15:05:00Z|${DIGEST.algorithm}|${DIGEST.value}`;
+    const [q] = await client.requote(quoteId);
+    expect(calls.map((c) => c.path)).toEqual(['/v1/quote']);
+    expect(calls[0].body).toEqual({ order: 'ord-26' });
+    expect(q.quoteId.startsWith('k|ord-26|')).toBe(true);
+  });
+
+  it("keeps sessions within rutent's 15 minutes", () => {
+    const make = (sessionTtlSeconds?: number) => () =>
+      new RutentIntakeClient({
+        baseUrl: 'https://intake.invalid',
+        corridors: [CORRIDOR],
+        transport: async () => ({ status: 200, body: '{}' }),
+        ...(sessionTtlSeconds === undefined ? {} : { sessionTtlSeconds }),
+      });
+    expect(make()).not.toThrow();
+    expect(make(900)).not.toThrow();
+    expect(make(1800)).toThrow(BloqueConfigError);
+    expect(make(0)).toThrow(BloqueConfigError);
   });
 
   it('placed() finds a started order under the placement key or a quote key', async () => {
@@ -343,7 +372,7 @@ describe('RutentIntakeClient', () => {
       order: 'ord-26',
       status: { status: 'accepted', acceptance: 'acc-1' },
     };
-    const quoteId = `shown-1|ord-25|${DIGEST.algorithm}|${DIGEST.value}`;
+    const quoteId = `shown-1|ord-25|2026-12-03T15:05:00Z|${DIGEST.algorithm}|${DIGEST.value}`;
 
     // Nothing under the placement key; the shown quote's order was accepted.
     const one = fake({
