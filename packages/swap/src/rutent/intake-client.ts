@@ -167,6 +167,10 @@ export class RutentIntakeClient implements RutentPort {
             'an order is already placed under this placement key',
           );
         }
+        if (told.status?.status === 'cant_proceed') {
+          if (NO_ROUTE.has(told.status.class)) return [];
+          this.notQuoted(told.status);
+        }
         return this.quoteOrder(key, told.order);
       }
       return this.openAndQuote(key, corridor, request);
@@ -242,6 +246,10 @@ export class RutentIntakeClient implements RutentPort {
         'an order is already placed under this placement key',
       );
     }
+    // An order that can't proceed is told so by `open` itself: quoting it
+    // would only answer `not_now` and lose the reason. (A no-route class
+    // already reads as no quotes, above.)
+    if (order.status?.status === 'cant_proceed') this.notQuoted(order.status);
     return this.quoteOrder(key, order.order);
   }
 

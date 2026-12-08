@@ -368,6 +368,55 @@ describe('RutentIntakeClient', () => {
     expect(placementKey('swaps-order-8')).not.toBe(key);
   });
 
+  it("reports open's cant_proceed with its class and never quotes that order", async () => {
+    const refused = (cls: string) => ({
+      told: 'exists',
+      order: 'ord-26',
+      status: { status: 'cant_proceed', class: cls },
+    });
+    const { client, calls } = fake({
+      '/v1/open_session': [
+        [200, fx('session-told-opened')],
+        [200, fx('session-told-opened')],
+      ],
+      '/v1/open': [
+        [200, refused('destination_refused')],
+        [200, fx('told-exists-that-cant-proceed')],
+      ],
+    });
+    const refusal = await client.quote(REQUEST).catch((e) => e);
+    expect(refusal).toBeInstanceOf(RutentRefusedError);
+    expect(refusal.refusal).toBe('destination_refused');
+    // A no-route class is no quotes, not an error.
+    expect(await client.quote(REQUEST)).toEqual([]);
+    expect(calls.map((c) => c.path)).toEqual([
+      '/v1/open_session',
+      '/v1/open',
+      '/v1/open_session',
+      '/v1/open',
+    ]);
+  });
+
+  it("a placement whose order can't proceed reports it and never quotes it", async () => {
+    const told = (cls: string) => ({
+      told: 'exists',
+      order: 'ord-26',
+      status: { status: 'cant_proceed', class: cls },
+    });
+    const { client, calls } = fake({
+      '/v1/told': [
+        [200, told('destination_refused')],
+        [200, fx('told-exists-that-cant-proceed')],
+      ],
+    });
+    const placing = { ...REQUEST, placementKey: 'swaps-order-7' };
+    const refusal = await client.quote(placing).catch((e) => e);
+    expect(refusal).toBeInstanceOf(RutentRefusedError);
+    expect(refusal.refusal).toBe('destination_refused');
+    expect(await client.quote(placing)).toEqual([]);
+    expect(calls.map((c) => c.path)).toEqual(['/v1/told', '/v1/told']);
+  });
+
   it('never quotes again an order its placement key already started', async () => {
     const { client, calls } = fake({
       '/v1/told': [
