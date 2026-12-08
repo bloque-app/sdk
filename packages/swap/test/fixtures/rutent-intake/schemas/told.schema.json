@@ -146,8 +146,88 @@
               "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
             }
           }
+        },
+        {
+          "description": "Delivered: the value reached the destination.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "status",
+            "evidence",
+            "at"
+          ],
+          "properties": {
+            "status": {
+              "const": "delivered"
+            },
+            "evidence": {
+              "description": "The evidence the arrival rests on: the id the log's record of the last settlement cites.",
+              "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+            },
+            "at": {
+              "description": "When the log recorded it.",
+              "$ref": "urn:rutent:provider-role:common#/$defs/timestamp"
+            }
+          }
+        },
+        {
+          "description": "Stuck: Core's operators have it to settle.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "status",
+            "class"
+          ],
+          "properties": {
+            "status": {
+              "const": "stuck"
+            },
+            "class": {
+              "$ref": "#/$defs/stuck_class"
+            },
+            "resolution": {
+              "description": "How the operators settled it, once they have; absent while it is stuck.",
+              "$ref": "#/$defs/resolution"
+            }
+          }
         }
       ]
+    },
+    "stuck_class": {
+      "description": "Why an order is stuck: it took longer than its provider's time allows, or a party disputes it.",
+      "enum": [
+        "over_time",
+        "dispute"
+      ]
+    },
+    "settled_to": {
+      "description": "Where the operators settled a stuck order's value: back to the origin. Settled on to the destination, the order completes and is told delivered.",
+      "enum": [
+        "origin"
+      ]
+    },
+    "resolution": {
+      "description": "How a stuck order was settled.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "to",
+        "evidence",
+        "at"
+      ],
+      "properties": {
+        "to": {
+          "$ref": "#/$defs/settled_to"
+        },
+        "evidence": {
+          "description": "The evidence the settlement rests on.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "at": {
+          "description": "When the log recorded it.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/timestamp"
+        }
+      }
     }
   }
 }

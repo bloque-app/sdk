@@ -82,14 +82,34 @@ export type RutentOrderState =
   | 'waiting_for_customer'
   /** It can't proceed; `reason` says why. */
   | 'cant_proceed'
-  /** Started but stuck; an operator resolves it. `reason` is its class. */
-  | 'stuck';
+  /**
+   * Started but stuck; rutent's operators have it to settle. `reason` is its
+   * class: `over_time` or `dispute`.
+   */
+  | 'stuck'
+  /**
+   * Was stuck, and rutent's operators settled its value back to the origin.
+   * `reason` is the class it was stuck for; `evidence` and `at` are the
+   * settlement's. (Settled on to the destination, it reads `completed`.)
+   */
+  | 'returned_to_origin';
 
 export interface RutentOrderStatus {
   orderId: string;
   state: RutentOrderState;
-  /** rutent's class or wait, where the state has one (`cant_proceed`, `waiting_for_customer`). */
+  /**
+   * rutent's class or wait, where the state has one (`cant_proceed`,
+   * `waiting_for_customer`, `stuck`, `returned_to_origin`).
+   */
   reason?: string;
+  /**
+   * What the outcome rests on, for `completed` (the last settlement into the
+   * destination) and `returned_to_origin` (the settlement back): rutent's id
+   * for it. Keep it with the order's record.
+   */
+  evidence?: string;
+  /** When rutent's log recorded that outcome (ISO 8601), with `evidence`. */
+  at?: string;
 }
 
 /**
