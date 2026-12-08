@@ -44,6 +44,20 @@ const SEP = '|';
  */
 const UNSTATED_VALIDITY_SECONDS = 60;
 
+/**
+ * An outcome's evidence and time. Both are required by intake 2.0.0: an
+ * answer without them is never read as a finished order.
+ */
+function outcome(evidence: unknown, at: unknown) {
+  if (typeof evidence !== 'string' || !evidence) {
+    throw new RutentProtocolError('told answered an outcome without evidence');
+  }
+  if (typeof at !== 'string' || !at) {
+    throw new RutentProtocolError('told answered an outcome without its time');
+  }
+  return { evidence, at };
+}
+
 /** Statuses of an order that has started: accept placed it. */
 const STARTED = new Set(['accepted', 'delivered', 'stuck']);
 
@@ -335,8 +349,7 @@ export class RutentIntakeClient implements RutentPort {
         return {
           orderId: id,
           state: 'completed',
-          evidence: String(s.evidence),
-          at: String(s.at),
+          ...outcome(s.evidence, s.at),
         };
       case 'stuck':
         if (s.resolution) {
@@ -349,8 +362,7 @@ export class RutentIntakeClient implements RutentPort {
             orderId: id,
             state: 'returned_to_origin',
             reason: String(s.class),
-            evidence: String(s.resolution.evidence),
-            at: String(s.resolution.at),
+            ...outcome(s.resolution.evidence, s.resolution.at),
           };
         }
         return { orderId: id, state: 'stuck', reason: String(s.class) };

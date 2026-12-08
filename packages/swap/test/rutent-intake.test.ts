@@ -21,6 +21,7 @@ import {
 } from '../src/rutent';
 
 const F = join(import.meta.dir, 'fixtures/rutent-intake/valid');
+const FI = join(import.meta.dir, 'fixtures/rutent-intake/invalid');
 // biome-ignore lint/suspicious/noExplicitAny: fixtures are plain JSON
 const fx = (name: string): any =>
   JSON.parse(readFileSync(join(F, `${name}.json`), 'utf8'));
@@ -285,6 +286,37 @@ describe('RutentIntakeClient', () => {
     await expect(client.status('k|o')).rejects.toBeInstanceOf(
       RutentProtocolError,
     );
+  });
+
+  it('refuses an outcome without its evidence or time, or settled elsewhere', async () => {
+    const settled = fx('told-exists-stuck-settled');
+    const resolved = (resolution: Record<string, unknown>) => ({
+      ...settled,
+      status: {
+        ...settled.status,
+        resolution: { ...settled.status.resolution, ...resolution },
+      },
+    });
+    const { client } = fake({
+      '/v1/told': [
+        [
+          200,
+          JSON.parse(
+            readFileSync(
+              join(FI, 'told-exists-delivered-without-its-evidence.json'),
+              'utf8',
+            ),
+          ),
+        ],
+        [200, resolved({ at: '' })],
+        [200, resolved({ to: 'destination' })],
+      ],
+    });
+    for (let i = 0; i < 3; i++) {
+      await expect(client.status('k|ord-28')).rejects.toBeInstanceOf(
+        RutentProtocolError,
+      );
+    }
   });
 
   it('a repeat accept on an order that has started reads as placed', async () => {
