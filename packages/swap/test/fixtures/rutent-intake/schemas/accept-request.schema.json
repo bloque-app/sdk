@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:rutent:intake:accept-request",
+  "title": "Accept request",
+  "description": "The body of intake's accept call: the customer's acceptance of the quote shown, by its digest. A repeat after a lost answer records nothing more and starts the order once. It names no caller.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "order",
+    "quote"
+  ],
+  "properties": {
+    "order": {
+      "description": "The order, as open told it.",
+      "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+    },
+    "quote": {
+      "description": "The digest of the quote shown, as told: what is accepted.",
+      "$ref": "urn:rutent:module-interface:common#/$defs/digest"
+    },
+    "owner": {
+      "description": "The destination's new owner, where the order waits on its confirmation (owner_changed); absent otherwise.",
+      "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+    },
+    "hold": {
+      "description": "The transaction of a reserve's hold of the quote shown, which the acceptance redeems (REQ-QTE-15); absent where it names none.",
+      "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+    }
+  }
+}

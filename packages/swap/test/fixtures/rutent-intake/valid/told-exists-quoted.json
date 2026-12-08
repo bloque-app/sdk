@@ -1,0 +1,163 @@
+{
+  "told": "exists",
+  "order": "ord-26",
+  "status": {
+    "status": "quoted",
+    "quote": {
+      "order": "ord-26",
+      "decision_record": "req-0001",
+      "candidate": "cand-1",
+      "from": {
+        "node": {
+          "network": "co-ach"
+        },
+        "asset": {
+          "id": "COP",
+          "decimals": 2
+        }
+      },
+      "to": {
+        "node": {
+          "network": "polygon"
+        },
+        "asset": {
+          "id": "USDC",
+          "decimals": 6
+        }
+      },
+      "amount": "100000000",
+      "delivers": "24900000",
+      "shown_as": "quote",
+      "price": {
+        "shown_as": "quote",
+        "amount_in": "100000000",
+        "segments": [
+          {
+            "part": 0,
+            "operation": 0,
+            "provider": "bank-co",
+            "from": {
+              "node": {
+                "network": "co-ach"
+              },
+              "asset": {
+                "id": "COP",
+                "decimals": 2
+              }
+            },
+            "to": {
+              "node": "bank-ledger",
+              "asset": {
+                "id": "COP",
+                "decimals": 2
+              }
+            },
+            "amount_in": "100000000",
+            "fee": {
+              "asset": "COP",
+              "amount": "50000"
+            },
+            "amount_out": "99950000",
+            "reporting": "net",
+            "declared_seconds": 600,
+            "held_to": {
+              "kind": "committed"
+            }
+          },
+          {
+            "part": 0,
+            "operation": 1,
+            "provider": "exchange-a",
+            "from": {
+              "node": "bank-ledger",
+              "asset": {
+                "id": "COP",
+                "decimals": 2
+              }
+            },
+            "to": {
+              "node": "bank-ledger",
+              "asset": {
+                "id": "USDC",
+                "decimals": 6
+              }
+            },
+            "amount_in": "99950000",
+            "fee": {
+              "asset": "COP",
+              "amount": "100000"
+            },
+            "amount_out": "25000000",
+            "reporting": "net",
+            "declared_seconds": 60,
+            "held_to": {
+              "kind": "committed",
+              "rate_bps": 50,
+              "operator_limit_bps": 100
+            }
+          },
+          {
+            "part": 0,
+            "operation": 2,
+            "provider": "chain-reserve",
+            "from": {
+              "node": "bank-ledger",
+              "asset": {
+                "id": "USDC",
+                "decimals": 6
+              }
+            },
+            "to": {
+              "node": {
+                "network": "polygon"
+              },
+              "asset": {
+                "id": "USDC",
+                "decimals": 6
+              }
+            },
+            "amount_in": "25000000",
+            "fee": {
+              "asset": "USDC",
+              "amount": "100000"
+            },
+            "amount_out": "25000000",
+            "reporting": "gross",
+            "declared_seconds": 30,
+            "held_to": {
+              "kind": "committed"
+            }
+          }
+        ],
+        "providers_out": "25000000",
+        "within": [
+          {
+            "part": 0,
+            "operation": 2,
+            "provider": "chain-reserve",
+            "charge": "100000"
+          }
+        ],
+        "arrives": "24900000",
+        "operator_fee": {
+          "formula": {
+            "flat": "100",
+            "proportional": {
+              "numerator": "5",
+              "denominator": "1000"
+            }
+          },
+          "amount": "124600"
+        },
+        "shown_out": "24775400",
+        "difference": "224600",
+        "no_firm_rate": []
+      }
+    },
+    "digest": {
+      "algorithm": "sha-256",
+      "value": "3f6c1a9e0b7d4c2a8e5f1b3d7a9c0e2f4b6d8a1c3e5f7b9d0a2c4e6f8b1d3a5c"
+    },
+    "valid_until": "2026-12-03T15:05:00Z"
+  }
+}

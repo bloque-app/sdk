@@ -26,14 +26,23 @@ export interface RouteClientOptions {
 
 /** What placing rutent's part needs. */
 export interface PlaceRutentPartOptions {
-  /** What is in the user's account for rutent's part, in atoms */
+  /**
+   * What rutent's part spends, in atoms. Fix it once per placement, from your
+   * own records (for a Swaps-then-rutent route, what the Swaps order settled;
+   * for a `rutent` corridor, the quoted `amountSrc`), and never from a live
+   * balance read. **Every call for one `idempotencyKey` must carry the same
+   * `amountIn`**: the amount decides which rutent order a re-quote prices, so
+   * two amounts under one key can start two orders. A different amount is a
+   * different placement and needs a different key.
+   */
   amountIn: string;
   /**
-   * Makes the placement safe to retry: rutent places at most one order per
-   * key. Use the Swaps order's id. A retry that picks another quote (the
-   * first expired) is refused rather than placed, so check `rutentStatus()`
-   * before treating a failed placement as not placed. This client never
-   * retries `accept` itself.
+   * Makes the placement safe to retry: one id per placement, issued by your
+   * server (the Swaps order's id), never by an end user. Before it places,
+   * the client asks rutent whether this key, or a quote it was shown, already
+   * started an order, and returns that order if so. Retrying after an error
+   * is safe as long as `amountIn` is the same. This client never retries
+   * `accept` by itself.
    */
   idempotencyKey: string;
   /** The time to judge a quote's validity by */
@@ -97,6 +106,15 @@ function holds(quote: RutentQuote, now: Date): boolean {
  *    their account.
  *
  * No rutent order ever spends more than `amountIn`.
+ *
+ * Keep `RouteQuote` and `RutentQuote` on your server: they carry rutent's
+ * order ids, and the client trusts them as it issued them. Never take one
+ * back from an end user.
+ *
+ * A rutent order lives in a session of at most 15 minutes from `quote()`.
+ * Placing or accepting later than about 14 minutes after it fails closed:
+ * rutent can't route the order any more and the call answers `no_route`,
+ * with nothing placed. Start again with a new `quote()` and a new key.
  *
  * @example
  * ```typescript
@@ -200,6 +218,12 @@ export class RouteClient {
     const available = positiveAtoms('amountIn', options.amountIn);
     const now = options.now ?? new Date();
 
+    const prior = await this.alreadyPlaced(
+      part.quote,
+      [part.quote.quoteId],
+      options.idempotencyKey,
+    );
+    if (prior) return prior;
     if (atoms(part.quote.amountIn) === available && holds(part.quote, now)) {
       return this.place(part.quote, options.idempotencyKey);
     }
@@ -227,8 +251,15 @@ export class RouteClient {
         'This quote spends more than is in the account for this route',
       );
     }
+    const prior = await this.alreadyPlaced(
+      quote,
+      [part.quote.quoteId, quote.quoteId],
+      options.idempotencyKey,
+    );
+    if (prior) return prior;
     if (holds(quote, now)) return this.place(quote, options.idempotencyKey);
-    return this.requote(route, part, available, options.idempotencyKey);
+    // Expired: a new price on this quote's own order, never another order.
+    return this.requote(route, part, available, options.idempotencyKey, quote);
   }
 
   /** rutent's order status. Swaps' part is read from Swaps (`listOrders`). */
@@ -249,19 +280,27 @@ export class RouteClient {
     part: RutentRoutePart,
     available: bigint,
     idempotencyKey: string,
+    anchor?: RutentQuote,
   ): Promise<RouteContinuation> {
-    // No floor in the request: rutent drops every candidate below a floor,
-    // and a worse price must still reach the user to accept or not.
-    const fresh = best(
-      await this.rutent.quote({
-        from: part.from,
-        to: part.to,
-        amount: available.toString(),
-        fromAccount: route.fromAccount,
-        toAccount: route.toAccount,
-      }),
-      available,
-    );
+    // Which order: the one shown, re-priced, while the amount is the same
+    // (a slow accept of the shown quote can then never start a second
+    // order); a placement's own order when what arrived differs. No floor in
+    // the request: rutent drops every candidate below a floor, and a worse
+    // price must still reach the user to accept or not.
+    const same =
+      anchor ??
+      (atoms(part.quote.amountIn) === available ? part.quote : undefined);
+    const quotes = same
+      ? await this.rutent.requote(same.quoteId)
+      : await this.rutent.quote({
+          from: part.from,
+          to: part.to,
+          amount: available.toString(),
+          fromAccount: route.fromAccount,
+          toAccount: route.toAccount,
+          placementKey: idempotencyKey,
+        });
+    const fresh = best(quotes, available);
     if (!fresh) return { status: 'no_route' };
     if (atoms(fresh.amountOut) >= atoms(route.amountDst)) {
       return this.place(fresh, idempotencyKey);
@@ -270,6 +309,25 @@ export class RouteClient {
       status: 'needs_acceptance',
       quote: fresh,
       shownAmountDst: route.amountDst,
+    };
+  }
+
+  /** A placement this key (or these quotes) already made, read back. */
+  private async alreadyPlaced(
+    requested: RutentQuote,
+    quoteIds: string[],
+    idempotencyKey: string,
+  ): Promise<RouteContinuation | undefined> {
+    if (!idempotencyKey) {
+      throw new BloqueConfigError('idempotencyKey is required');
+    }
+    const prior = await this.rutent.placed({ idempotencyKey, quoteIds });
+    if (!prior) return undefined;
+    return {
+      status: 'placed',
+      rutentOrderId: prior.orderId,
+      placedQuoteId: prior.quoteId,
+      requested,
     };
   }
 

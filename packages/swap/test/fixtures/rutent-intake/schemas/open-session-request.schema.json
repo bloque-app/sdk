@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:rutent:intake:open-session-request",
+  "title": "Open session request",
+  "description": "The body of intake's open_session call: open, through policy, the session an order names, at the reserve that holds the account (REQ-CAT-3). It names no caller: the transport takes the caller from its certificate, and a delegate names the holder whose account it opens on.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "session",
+    "account",
+    "until"
+  ],
+  "properties": {
+    "session": {
+      "description": "The caller's id for the session: what its orders' session names.",
+      "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+    },
+    "account": {
+      "description": "The account the session speaks for.",
+      "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+    },
+    "holder": {
+      "description": "The party that holds the account, where it isn't the caller's own: a delegate opens on its holder's account. Absent where the caller's party holds it.",
+      "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+    },
+    "until": {
+      "description": "The latest the session may end.",
+      "$ref": "urn:rutent:provider-role:common#/$defs/timestamp"
+    }
+  }
+}

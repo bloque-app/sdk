@@ -23,6 +23,11 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js",
       "require": "./dist/index.cjs"
+    },
+    "./rutent": {
+      "types": "./dist/rutent/index.d.ts",
+      "import": "./dist/rutent.js",
+      "require": "./dist/rutent.cjs"
     }
   },
   "main": "./dist/index.cjs",

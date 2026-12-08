@@ -41,33 +41,55 @@ export interface RutentQuoteRequest {
   toAccount: string;
   /** Least the customer accepts at `to`, in its atoms */
   floor?: string;
+  /**
+   * Set when a placement needs a new order (what arrived differs from the
+   * quote shown): the placement's idempotency key (the Swaps order's id).
+   * rutent opens at most one order under it; a retry quotes that same order.
+   */
+  placementKey?: string;
 }
 
-/** One of rutent's quotes for an order request. */
+/**
+ * One of rutent's quotes for an order request. Server-side only: `quoteId`
+ * names a rutent order, and it is trusted as issued.
+ */
 export interface RutentQuote {
   quoteId: string;
   /** Amount that leaves the origin, in its atoms */
   amountIn: string;
   /** Amount that arrives at the destination, in its atoms */
   amountOut: string;
-  /** rutent's total fee, in destination atoms */
-  fee: string;
+  /**
+   * Charges on top of the providers' own terms, in destination atoms. This is
+   * not the whole cost: the providers' prices are already inside `amountOut`.
+   * What the customer pays is `amountIn` against `amountOut`.
+   */
+  feesOnTop: string;
   /**
    * When the quote stops holding (ISO 8601). Capped by how long the chosen
-   * providers hold their price, so it isn't a fixed time.
+   * providers hold their price, so it isn't a fixed time. When rutent states
+   * none, 60 s from when it was told.
    */
   validUntil: string;
 }
 
 export type RutentOrderState =
+  /** Opened; no quote shown yet. */
+  | 'opened'
   | 'accepted'
   | 'in_progress'
   | 'completed'
-  | 'waiting_for_customer';
+  | 'waiting_for_customer'
+  /** It can't proceed; `reason` says why. */
+  | 'cant_proceed'
+  /** Started but stuck; an operator resolves it. `reason` is its class. */
+  | 'stuck';
 
 export interface RutentOrderStatus {
   orderId: string;
   state: RutentOrderState;
+  /** rutent's class or wait, where the state has one (`cant_proceed`, `waiting_for_customer`). */
+  reason?: string;
 }
 
 /**
@@ -78,20 +100,33 @@ export interface RutentOrderStatus {
 export interface RutentPort {
   quote(request: RutentQuoteRequest): Promise<RutentQuote[]>;
   /**
-   * Places the order for a quote. rutent must place at most one order per
-   * `idempotencyKey`: a repeat with the same key and quote returns the first
-   * order, and the same key with another quote is refused (throws). Either
-   * way a retry after a timeout never spends the account twice. It answers
-   * with the quote the order was placed on.
-   *
-   * rutent's order intake adds this key in its M4 (T-030-02); until then no
-   * real transport honours it, so never retry `accept` automatically.
+   * Places the order for a quote. A repeat on the same quote returns the
+   * same order: rutent starts an order at most once. RouteClient calls
+   * `placed()` first, so a retry after a lost answer reads the first order
+   * back instead of placing another. It answers with the quote the order was
+   * placed on.
    */
   accept(
     quoteId: string,
     options: { idempotencyKey: string },
   ): Promise<{ orderId: string; quoteId: string }>;
+  /**
+   * Quotes again the order `quoteId` belongs to: a new price on the same
+   * order, never a new order. Used when a quote shown has expired, so a slow
+   * accept of the old quote and the new one can only ever start one order.
+   */
+  requote(quoteId: string): Promise<RutentQuote[]>;
   status(orderId: string): Promise<RutentOrderStatus>;
+  /**
+   * The order already placed for this placement, if any: one under the
+   * placement's key, or one opened for any of `quoteIds` that rutent has
+   * accepted (or later delivered, or stuck). RouteClient asks this before it
+   * places, so a lost answer or a duplicate call never places a second order.
+   */
+  placed(options: {
+    idempotencyKey: string;
+    quoteIds: string[];
+  }): Promise<{ orderId: string; quoteId: string } | undefined>;
 }
 
 /** What the route client needs from Swaps: its live rates. */
@@ -165,8 +200,10 @@ export type RouteContinuation =
       /** rutent's order, linked to the Swaps order by the caller's records */
       rutentOrderId: string;
       /**
-       * The quote the order was placed on, as rutent reports it. It matches
-       * `requested`; after a repeat it names the first order's quote.
+       * The quote the order was placed on. It matches `requested`; after a
+       * repeat it names the first order's quote. Read back under the
+       * placement's own key, where rutent doesn't tell the digest, it is the
+       * order's id instead.
        */
       placedQuoteId: string;
       /** The quote this call asked rutent to place */

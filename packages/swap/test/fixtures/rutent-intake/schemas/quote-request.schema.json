@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:rutent:intake:quote-request",
+  "title": "Quote request",
+  "description": "The body of intake's quote call: show a quote for the order open gave. A repeat may route again and show a new quote; it opens no order. It names no caller.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "order"
+  ],
+  "properties": {
+    "order": {
+      "description": "The order, as open told it.",
+      "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+    }
+  }
+}

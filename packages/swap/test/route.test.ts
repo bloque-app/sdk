@@ -57,7 +57,7 @@ function rutentQuote(patch: Partial<RutentQuote>): RutentQuote {
     quoteId: 'q1',
     amountIn: '9900000',
     amountOut: '24000000',
-    fee: '100000',
+    feesOnTop: '100000',
     validUntil: '2026-12-01T00:05:00.000Z',
     ...patch,
   };
@@ -65,11 +65,17 @@ function rutentQuote(patch: Partial<RutentQuote>): RutentQuote {
 
 function fakeRutent(answers: RutentQuote[][]) {
   const asked: RutentQuoteRequest[] = [];
+  const requoted: string[] = [];
   const accepted: string[] = [];
   const keys: string[] = [];
   const port: RutentPort = {
     quote: async (request) => {
       asked.push(request);
+      return answers.shift() ?? [];
+    },
+    // A new price on the order a quote belongs to: no new order.
+    requote: async (quoteId) => {
+      requoted.push(quoteId);
       return answers.shift() ?? [];
     },
     accept: async (quoteId, { idempotencyKey }) => {
@@ -90,8 +96,14 @@ function fakeRutent(answers: RutentQuote[][]) {
       return { orderId: `order-${quoteId}`, quoteId };
     },
     status: async (orderId) => ({ orderId, state: 'in_progress' }),
+    // What rutent's told would show: an order this key already placed.
+    placed: async ({ idempotencyKey }) => {
+      const i = keys.indexOf(idempotencyKey);
+      if (i < 0) return undefined;
+      return { orderId: `order-${accepted[i]}`, quoteId: accepted[i] };
+    },
   };
-  return { port, asked, accepted, keys };
+  return { port, asked, requoted, accepted, keys };
 }
 
 function client(answers: RutentQuote[][], rates: SwapRate[] = []) {
@@ -263,8 +275,9 @@ describe('RouteClient.placeRutentPart', () => {
     expect(next.status).toBe('placed');
     expect(rutent.accepted).toEqual(['q9']);
     expect(rutent.keys).toEqual([KEY]);
-    // No floor: a worse price must still come back to offer the user
-    expect(rutent.asked[1].floor).toBeUndefined();
+    // Same amount: the shown quote's own order is priced again, no new order
+    expect(rutent.requoted).toEqual(['q1']);
+    expect(rutent.asked).toHaveLength(1);
   });
 
   it('re-quotes for what actually arrived, even while the quote holds', async () => {
@@ -278,6 +291,11 @@ describe('RouteClient.placeRutentPart', () => {
     });
     expect(rutent.asked[1].amount).toBe('9800000');
     expect(rutent.asked[1].fromAccount).toBe(PARAMS.fromAccount);
+    // A new order, under the placement's own key; no floor, so a worse
+    // price still comes back to offer the user
+    expect(rutent.asked[1].placementKey).toBe(KEY);
+    expect(rutent.asked[1].floor).toBeUndefined();
+    expect(rutent.requoted).toEqual([]);
   });
 
   it('never takes a quote that spends more than arrived, however good', async () => {
@@ -397,7 +415,7 @@ describe('RouteClient.placeRutentPart', () => {
     expect(rutent.accepted).toEqual(['q1']); // one order
   });
 
-  it('a retry that picks another quote is refused, never placed twice', async () => {
+  it('a retry after a lost answer reads the first order back, never placing twice', async () => {
     const { route, rutent, quote } = await quoted([
       [rutentQuote({ quoteId: 'q7', amountOut: '24000002' })],
     ]);
@@ -407,14 +425,19 @@ describe('RouteClient.placeRutentPart', () => {
       now: BEFORE,
     });
     // the caller missed the answer; on retry the first quote has expired
-    await expect(
-      route.placeRutentPart(quote, {
+    expect(
+      await route.placeRutentPart(quote, {
         amountIn: '9900000',
         idempotencyKey: KEY,
         now: AFTER,
       }),
-    ).rejects.toThrow('another quote');
+    ).toMatchObject({
+      status: 'placed',
+      rutentOrderId: 'order-q1',
+      placedQuoteId: 'q1',
+    });
     expect(rutent.accepted).toEqual(['q1']); // still one order
+    expect(rutent.asked).toHaveLength(1); // and no re-quote
   });
 
   it('no route now leaves the value where it is', async () => {

@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:rutent:intake:session-told",
+  "title": "Session told",
+  "description": "What an open_session caller is told, by its tag answer: the session opened, until when by Core's clock, or refused with policy's class, no session opened.",
+  "oneOf": [
+    {
+      "description": "Opened.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "answer",
+        "session",
+        "expires_at"
+      ],
+      "properties": {
+        "answer": {
+          "const": "opened"
+        },
+        "session": {
+          "description": "The session, as the request named it.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "expires_at": {
+          "description": "When it ends, by Core's clock: never later than the request's until.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/timestamp"
+        }
+      }
+    },
+    {
+      "description": "Refused: no session opened.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "answer",
+        "why"
+      ],
+      "properties": {
+        "answer": {
+          "const": "refused"
+        },
+        "why": {
+          "$ref": "#/$defs/session_refusal"
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "session_refusal": {
+      "description": "Why policy opened no session, as a stable class (REQ-AUZ-1, REQ-AUZ-5): policy's own refusal classes, not_permitted (the actor's role or permissions don't allow it), missing_input (an input the decision needs is missing), outside_authorisation (it isn't inside the authorisation it names), over_bound (the accountable party is past its bound), no_accountable_party (the actor acts for no identified accountable party) and same_actor (one accountable party would both decide a stuck order's outcome and move its value), and intake's own not_known: policy couldn't decide, so no session opened.",
+      "enum": [
+        "not_permitted",
+        "missing_input",
+        "outside_authorisation",
+        "over_bound",
+        "no_accountable_party",
+        "same_actor",
+        "not_known"
+      ]
+    }
+  }
+}

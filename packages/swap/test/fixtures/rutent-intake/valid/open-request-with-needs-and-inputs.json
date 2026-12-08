@@ -1,0 +1,73 @@
+{
+  "key": "integrator-order-0002",
+  "parties": {
+    "requester": "party-12",
+    "beneficiary": "party-34",
+    "payer": "party-12",
+    "settlement_account_at": "chain-reserve"
+  },
+  "origin_reserve": "bank-co",
+  "session": "session-12",
+  "destination": {
+    "reserve": "chain-reserve",
+    "node": {
+      "network": "polygon"
+    },
+    "account": "0x52908400098527886E0F7030069857D2E4169EE7"
+  },
+  "route": {
+    "from": {
+      "node": {
+        "network": "co-ach"
+      },
+      "asset": {
+        "id": "COP",
+        "decimals": 2
+      }
+    },
+    "to": {
+      "node": {
+        "network": "polygon"
+      },
+      "asset": {
+        "id": "USDC",
+        "decimals": 6
+      }
+    },
+    "amount": "100000000",
+    "objective": {
+      "kind": "lowest_total_cost"
+    },
+    "floor": "24000000"
+  },
+  "inputs": {
+    "payer.bank_account": "acct-1"
+  },
+  "needs": [
+    {
+      "tuple": {
+        "provider": "bank-co",
+        "from": {
+          "node": {
+            "network": "co-ach"
+          },
+          "asset": {
+            "id": "COP",
+            "decimals": 2
+          }
+        },
+        "to": {
+          "node": "bank-ledger",
+          "asset": {
+            "id": "COP",
+            "decimals": 2
+          }
+        }
+      },
+      "person": "person-ref-8",
+      "verifier": "kyc-check",
+      "subject": "subject-8",
+      "class": "kyc"
+    }
+  ]
+}
