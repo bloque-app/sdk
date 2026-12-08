@@ -21,6 +21,7 @@ import {
 } from '../src/rutent';
 
 const F = join(import.meta.dir, 'fixtures/rutent-intake/valid');
+const FI = join(import.meta.dir, 'fixtures/rutent-intake/invalid');
 // biome-ignore lint/suspicious/noExplicitAny: fixtures are plain JSON
 const fx = (name: string): any =>
   JSON.parse(readFileSync(join(F, `${name}.json`), 'utf8'));
@@ -251,31 +252,71 @@ describe('RutentIntakeClient', () => {
     });
   });
 
-  it("reads intake 1.1.0's delivered and stuck by their tag", async () => {
-    const later = (status: Record<string, unknown>) => ({
-      told: 'exists',
-      order: 'o',
-      status,
-    });
+  it("reads intake 2.0.0's delivered, stuck and settled-back statuses", async () => {
+    const delivered = fx('told-exists-delivered');
+    const stuck = fx('told-exists-stuck');
+    const settled = fx('told-exists-stuck-settled');
     const { client } = fake({
       '/v1/told': [
-        [200, later({ status: 'delivered' })],
-        [200, later({ status: 'stuck', class: 'provider_unresponsive' })],
-        [200, later({ status: 'teleported' })],
+        [200, delivered],
+        [200, stuck],
+        [200, settled],
+        [200, { told: 'exists', order: 'o', status: { status: 'teleported' } }],
       ],
     });
-    expect(await client.status('k|o')).toEqual({
-      orderId: 'k|o',
+    expect(await client.status('k|ord-27')).toEqual({
+      orderId: 'k|ord-27',
       state: 'completed',
+      evidence: delivered.status.evidence,
+      at: delivered.status.at,
     });
-    expect(await client.status('k|o')).toEqual({
-      orderId: 'k|o',
+    expect(await client.status('k|ord-28')).toEqual({
+      orderId: 'k|ord-28',
       state: 'stuck',
-      reason: 'provider_unresponsive',
+      reason: stuck.status.class,
     });
+    expect(await client.status('k|ord-28')).toEqual({
+      orderId: 'k|ord-28',
+      state: 'returned_to_origin',
+      reason: settled.status.class,
+      evidence: settled.status.resolution.evidence,
+      at: settled.status.resolution.at,
+    });
+    // 2.0.0's list is closed: an unknown tag is rutent's breaking change.
     await expect(client.status('k|o')).rejects.toBeInstanceOf(
       RutentProtocolError,
     );
+  });
+
+  it('refuses an outcome without its evidence or time, or settled elsewhere', async () => {
+    const settled = fx('told-exists-stuck-settled');
+    const resolved = (resolution: Record<string, unknown>) => ({
+      ...settled,
+      status: {
+        ...settled.status,
+        resolution: { ...settled.status.resolution, ...resolution },
+      },
+    });
+    const { client } = fake({
+      '/v1/told': [
+        [
+          200,
+          JSON.parse(
+            readFileSync(
+              join(FI, 'told-exists-delivered-without-its-evidence.json'),
+              'utf8',
+            ),
+          ),
+        ],
+        [200, resolved({ at: '' })],
+        [200, resolved({ to: 'destination' })],
+      ],
+    });
+    for (let i = 0; i < 3; i++) {
+      await expect(client.status('k|ord-28')).rejects.toBeInstanceOf(
+        RutentProtocolError,
+      );
+    }
   });
 
   it('a repeat accept on an order that has started reads as placed', async () => {
@@ -285,12 +326,13 @@ describe('RutentIntakeClient', () => {
     ];
     const { client } = fake({
       '/v1/accept': [
-        started({ status: 'delivered' }) as Reply,
-        started({ status: 'stuck', class: 'provider_unresponsive' }) as Reply,
+        started(fx('told-exists-delivered').status) as Reply,
+        started(fx('told-exists-stuck').status) as Reply,
+        started(fx('told-exists-stuck-settled').status) as Reply,
       ],
     });
     const quoteId = `k|ord-26|2026-12-03T15:05:00Z|${DIGEST.algorithm}|${DIGEST.value}`;
-    for (let i = 0; i < 2; i++) {
+    for (let i = 0; i < 3; i++) {
       expect(
         await client.accept(quoteId, { idempotencyKey: 'swaps-1' }),
       ).toEqual({ orderId: 'k|ord-26', quoteId });

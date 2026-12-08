@@ -1,0 +1,13 @@
+{
+  "told": "exists",
+  "order": "ord-28",
+  "status": {
+    "status": "stuck",
+    "class": "dispute",
+    "resolution": {
+      "to": "origin",
+      "evidence": "evd-28",
+      "at": "2026-12-08T11:00:00Z"
+    }
+  }
+}

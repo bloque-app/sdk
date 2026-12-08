@@ -39,10 +39,24 @@ const SEP = '|';
 
 /**
  * How long a quote holds when rutent states no validity (its contract allows
- * that). The bound only decides when this client quotes again: intake 1.0.0's
+ * that). The bound only decides when this client quotes again: intake 2.0.0's
  * `accept` doesn't read validity, and a re-quote prices the same order.
  */
 const UNSTATED_VALIDITY_SECONDS = 60;
+
+/**
+ * An outcome's evidence and time. Both are required by intake 2.0.0: an
+ * answer without them is never read as a finished order.
+ */
+function outcome(evidence: unknown, at: unknown) {
+  if (typeof evidence !== 'string' || !evidence) {
+    throw new RutentProtocolError('told answered an outcome without evidence');
+  }
+  if (typeof at !== 'string' || !at) {
+    throw new RutentProtocolError('told answered an outcome without its time');
+  }
+  return { evidence, at };
+}
 
 /** Statuses of an order that has started: accept placed it. */
 const STARTED = new Set(['accepted', 'delivered', 'stuck']);
@@ -84,7 +98,7 @@ function split(id: string, parts: number, what: string): string[] {
 }
 
 /**
- * `RutentPort` over rutent's intake contract 1.0.0 (mutual TLS, Node only).
+ * `RutentPort` over rutent's intake contract 2.0.0 (mutual TLS, Node only).
  *
  * - `quote()`: `open_session`, `open`, `quote`. The key is fresh for a quote
  *   shown. With `placementKey` it is the placement's own key: `told` first,
@@ -331,15 +345,30 @@ export class RutentIntakeClient implements RutentPort {
         return { orderId: id, state: 'cant_proceed', reason: String(s.class) };
       case 'outcome_to_come':
         return { orderId: id, state: 'opened' };
+      case 'delivered':
+        return {
+          orderId: id,
+          state: 'completed',
+          ...outcome(s.evidence, s.at),
+        };
+      case 'stuck':
+        if (s.resolution) {
+          if (s.resolution.to !== 'origin') {
+            throw new RutentProtocolError(
+              `told answered a stuck order settled to "${s.resolution.to}"`,
+            );
+          }
+          return {
+            orderId: id,
+            state: 'returned_to_origin',
+            reason: String(s.class),
+            ...outcome(s.resolution.evidence, s.resolution.at),
+          };
+        }
+        return { orderId: id, state: 'stuck', reason: String(s.class) };
     }
-    // Intake 1.1.0 (additive) adds two later statuses. Read by tag only until
-    // its schemas are published: delivered is done; stuck needs an operator.
-    const later = s as { status: string; class?: unknown };
-    if (later.status === 'delivered')
-      return { orderId: id, state: 'completed' };
-    if (later.status === 'stuck') {
-      return { orderId: id, state: 'stuck', reason: String(later.class) };
-    }
+    // Intake 2.0.0's status list is closed: any other tag is a breaking
+    // change on rutent's side, never something to guess at.
     throw new RutentProtocolError(`told answered an unknown status`);
   }
 
