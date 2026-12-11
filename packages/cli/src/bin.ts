@@ -1,12 +1,12 @@
 import { Command } from 'commander';
-
-import { CURRENT_VERSION } from './core/version.ts';
 import { loginCommand } from './commands/login.ts';
 import { logoutCommand } from './commands/logout.ts';
 import { mcpCommand } from './commands/mcp.ts';
+import { payinCommand } from './commands/payin.ts';
 import { selfUpdateCliCommand } from './commands/self-update.ts';
 import { setupCommand } from './commands/setup.ts';
 import { whoamiCommand } from './commands/whoami.ts';
+import { CURRENT_VERSION } from './core/version.ts';
 
 export function createCli() {
   const program = new Command();
@@ -21,6 +21,7 @@ export function createCli() {
   program.addCommand(logoutCommand);
   program.addCommand(whoamiCommand);
   program.addCommand(mcpCommand);
+  program.addCommand(payinCommand);
   program.addCommand(selfUpdateCliCommand);
 
   program.parse();
