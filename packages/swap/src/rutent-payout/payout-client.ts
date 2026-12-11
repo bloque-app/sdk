@@ -89,6 +89,17 @@ export class RutentPayoutClient extends BaseClient {
       },
       headers: operationApprovalHeaders(options),
     });
+    // The server must answer for exactly the payout that was sent: never
+    // show the holder a different order, amount or destination.
+    if (
+      r?.order_id !== orderId ||
+      r.amount !== amount ||
+      r.destination?.toLowerCase() !== destination.toLowerCase()
+    ) {
+      throw new BloqueConfigError(
+        'The payout the server returned does not match the one requested',
+      );
+    }
     return {
       orderId: r.order_id,
       withdrawalOp: r.withdrawal_op,

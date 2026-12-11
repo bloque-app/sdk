@@ -126,6 +126,19 @@ describe('RutentPayoutClient.createPayout', () => {
     expect(calls).toHaveLength(0);
   });
 
+  it('refuses a response for another order, amount or destination', async () => {
+    for (const over of [
+      { order_id: 'ord_other' },
+      { amount: '1' },
+      { destination: `0x${'cd'.repeat(32)}` },
+    ]) {
+      mockFetch([[201, { ...VIEW, ...over }]]);
+      await expect(client().createPayout(PARAMS)).rejects.toBeInstanceOf(
+        BloqueConfigError,
+      );
+    }
+  });
+
   it('needs a session', async () => {
     mockFetch([[201, VIEW]]);
     await expect(client('').createPayout(PARAMS)).rejects.toBeInstanceOf(
