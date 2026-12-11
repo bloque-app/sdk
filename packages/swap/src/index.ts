@@ -36,6 +36,12 @@ export type {
   CreateBrebOrderParams,
   CreateBrebOrderResult,
 } from './breb/types';
+export { C2pClient } from './c2p/c2p-client';
+export type {
+  AuthorizeC2pParams,
+  AuthorizeC2pResult,
+  C2pAuthorization,
+} from './c2p/types';
 export { ExternalUsBankSwapClient } from './external-us-bank/external-us-bank-client';
 export type {
   CreateExternalUsBankBaseOrderParams,
