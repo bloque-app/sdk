@@ -123,6 +123,11 @@ export type {
   RtpSourceMedium,
   RtpSwapArgs,
 } from './rtp/types';
+export { RutentPayoutClient } from './rutent-payout/payout-client';
+export type {
+  CreateRutentPayoutParams,
+  RutentPayout,
+} from './rutent-payout/types';
 export { SpeiClient } from './spei/spei-client';
 export type {
   CreateSpeiDepositParams,

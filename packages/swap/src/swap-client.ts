@@ -16,6 +16,7 @@ import { PixClient } from './pix/pix-client';
 import { PolygonClient } from './polygon/polygon-client';
 import { PseClient } from './pse/pse-client';
 import { RtpClient } from './rtp/rtp-client';
+import { RutentPayoutClient } from './rutent-payout/payout-client';
 import { SpeiClient } from './spei/spei-client';
 import type {
   CancelSubscriptionParams,
@@ -40,6 +41,7 @@ import type {
  * - pix: BRL pay-ins and payouts via PIX
  * - polygon: withdraw a USDC balance to a Polygon address (approved with the owner's passkey)
  * - c2p: hand over a payer's C2P authorization for a VES pay-in
+ * - rutentPayout: pay a Bloque→Venezuela order from your own bUSDC
  */
 export class SwapClient extends BaseClient {
   readonly pse: PseClient;
@@ -51,6 +53,7 @@ export class SwapClient extends BaseClient {
   readonly pix: PixClient;
   readonly polygon: PolygonClient;
   readonly c2p: C2pClient;
+  readonly rutentPayout: RutentPayoutClient;
 
   constructor(httpClient: HttpClient) {
     super(httpClient);
@@ -63,6 +66,7 @@ export class SwapClient extends BaseClient {
     this.pix = new PixClient(this.httpClient);
     this.polygon = new PolygonClient(this.httpClient);
     this.c2p = new C2pClient(this.httpClient);
+    this.rutentPayout = new RutentPayoutClient(this.httpClient);
   }
   /**
    * Find available exchange rates
