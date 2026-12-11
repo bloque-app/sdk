@@ -4,11 +4,10 @@ import { C2pClient } from '../src/c2p/c2p-client';
 
 // Fake values only.
 const AUTH = {
-  authKey: '00000000',
+  authKey: 'A0000000',
   documentId: 'V00000000',
   bankId: '0000',
   phone: '00000000000',
-  method: 'c2p',
 };
 
 const originalFetch = globalThis.fetch;
@@ -51,7 +50,7 @@ function mockFetch() {
 }
 
 describe('C2pClient.authorize', () => {
-  it('posts the quote and the five fields, and maps the handle', async () => {
+  it('posts the quote, the method (c2p by default) and the four fields, and maps the handle', async () => {
     const calls = mockFetch();
     const out = await client().authorize({
       quoteId: 'quote-0001',
@@ -67,11 +66,12 @@ describe('C2pClient.authorize', () => {
     expect(calls[0].url).toEndWith('/api/swap/payin/authorizations');
     expect(calls[0].body).toEqual({
       quote_id: 'quote-0001',
+      method: 'c2p',
       authorization: AUTH,
     });
   });
 
-  it('sends only the five fields', async () => {
+  it('sends only the four fields', async () => {
     const calls = mockFetch();
     await client().authorize({
       quoteId: 'quote-0001',
@@ -79,7 +79,7 @@ describe('C2pClient.authorize', () => {
     });
     expect(
       Object.keys((calls[0].body as { authorization: object }).authorization),
-    ).toEqual(['authKey', 'documentId', 'bankId', 'phone', 'method']);
+    ).toEqual(['authKey', 'documentId', 'bankId', 'phone']);
   });
 
   it('refuses without a session, a bad quote or a bad field, before any request, never echoing a value', async () => {
@@ -89,7 +89,12 @@ describe('C2pClient.authorize', () => {
     ).rejects.toBeInstanceOf(BloqueConfigError);
     for (const params of [
       { quoteId: 'bad quote', authorization: AUTH },
-      { quoteId: 'q', authorization: { ...AUTH, authKey: '00 00' } },
+      { quoteId: 'q', authorization: { ...AUTH, authKey: 'A000 000' } },
+      { quoteId: 'q', authorization: { ...AUTH, authKey: 'A0000' } },
+      { quoteId: 'q', authorization: { ...AUTH, documentId: 'X00000000' } },
+      { quoteId: 'q', authorization: { ...AUTH, bankId: '00' } },
+      { quoteId: 'q', authorization: { ...AUTH, phone: '000000000' } },
+      { quoteId: 'q', method: 'C2P!', authorization: AUTH },
       { quoteId: 'q', authorization: { ...AUTH, phone: '' } },
       { quoteId: 'q', authorization: { ...AUTH, bankId: undefined } },
     ]) {
@@ -98,7 +103,12 @@ describe('C2pClient.authorize', () => {
         throw new Error('expected a refusal');
       } catch (e) {
         expect(e).toBeInstanceOf(BloqueConfigError);
-        for (const v of [AUTH.authKey, AUTH.documentId, AUTH.phone, '00 00']) {
+        for (const v of [
+          AUTH.authKey,
+          AUTH.documentId,
+          AUTH.phone,
+          'A000 000',
+        ]) {
           expect((e as Error).message).not.toContain(v);
         }
       }
