@@ -7,14 +7,23 @@ import {
 import { RutentPayoutClient } from '../src/rutent-payout/payout-client';
 
 const RESERVE = `0x${'ab'.repeat(32)}`;
+const REF = '3f0c6b1e-8a2d-4c5e-9b7f-1a2b3c4d5e6f';
+const BENEFICIARY = {
+  name: 'Ana Perez',
+  idType: 'V' as const,
+  idNumber: '12345678',
+  bankCode: '0102',
+  phone: '04141234567',
+};
 const PARAMS = {
-  orderId: 'ord_01JFAKEORDER0000000001',
+  payoutRef: REF,
   accountUrn: 'did:bloque:account:virtual:acc-1',
   amount: '2000000',
   destination: RESERVE,
+  beneficiary: BENEFICIARY,
 };
 const VIEW = {
-  order_id: PARAMS.orderId,
+  payout_ref: REF,
   withdrawal_op: 'did:aledgent:op:OP1',
   account_urn: PARAMS.accountUrn,
   amount: '2000000',
@@ -65,16 +74,26 @@ function mockFetch(responses: Array<[number, unknown]>) {
 }
 
 describe('RutentPayoutClient.createPayout', () => {
-  it('posts the order, account, amount and reserve, and maps the held withdrawal', async () => {
+  it('posts the payout reference, account, amount, reserve and beneficiary in the body, and maps the held withdrawal', async () => {
     const calls = mockFetch([[201, VIEW]]);
     const out = await client().createPayout(PARAMS);
     expect(calls[0].url).toContain('/api/swap/rutent/payouts');
+    expect(calls[0].url).not.toContain(BENEFICIARY.idNumber);
+    expect(calls[0].url).not.toContain(BENEFICIARY.phone);
     expect(calls[0].body).toEqual({
-      order_id: PARAMS.orderId,
+      payout_ref: REF,
       account_urn: PARAMS.accountUrn,
       amount: '2000000',
       destination: RESERVE,
+      beneficiary: {
+        name: 'Ana Perez',
+        id_type: 'V',
+        id_number: '12345678',
+        bank_code: '0102',
+        phone: '04141234567',
+      },
     });
+    expect(out.payoutRef).toBe(REF);
     expect(out.withdrawalOp).toBe('did:aledgent:op:OP1');
     expect(out.status).toBe('created');
     expect(out.attachBy).toBe(VIEW.attach_by);
@@ -108,7 +127,7 @@ describe('RutentPayoutClient.createPayout', () => {
     expect(out.status).toBe('created');
   });
 
-  it('refuses a malformed reserve, amount or order id before sending', async () => {
+  it('refuses a malformed reserve, amount, payout reference or account before sending', async () => {
     const calls = mockFetch([[201, VIEW]]);
     const c = client();
     for (const bad of [
@@ -116,7 +135,9 @@ describe('RutentPayoutClient.createPayout', () => {
       { destination: '5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY' },
       { amount: '0' },
       { amount: '1.5' },
-      { orderId: 'has space' },
+      { payoutRef: 'ord_01JFAKEORDER0000000001' },
+      { payoutRef: REF.toUpperCase() },
+      { payoutRef: '3f0c6b1e-8a2d-1c5e-9b7f-1a2b3c4d5e6f' },
       { accountUrn: 'acc-1' },
     ]) {
       await expect(
@@ -126,9 +147,57 @@ describe('RutentPayoutClient.createPayout', () => {
     expect(calls).toHaveLength(0);
   });
 
-  it('refuses a response for another order, amount or destination', async () => {
+  it('refuses a malformed beneficiary before sending, naming the field and never its value', async () => {
+    const calls = mockFetch([[201, VIEW]]);
+    const c = client();
+    const cases: Array<[Record<string, unknown> | undefined, string]> = [
+      [undefined, 'beneficiary'],
+      [{ ...BENEFICIARY, name: '' }, 'beneficiary.name'],
+      [{ ...BENEFICIARY, name: 'Ana\u0000Perez' }, 'beneficiary.name'],
+      [{ ...BENEFICIARY, idType: 'J' }, 'beneficiary.idType'],
+      [{ ...BENEFICIARY, idNumber: '1234' }, 'beneficiary.idNumber'],
+      [{ ...BENEFICIARY, idNumber: '12.345.678' }, 'beneficiary.idNumber'],
+      [{ ...BENEFICIARY, bankCode: '102' }, 'beneficiary.bankCode'],
+      [{ ...BENEFICIARY, phone: '4141234567' }, 'beneficiary.phone'],
+      [{ ...BENEFICIARY, phone: '02121234567' }, 'beneficiary.phone'],
+    ];
+    for (const [beneficiary, field] of cases) {
+      const e = await c
+        .createPayout({ ...PARAMS, beneficiary } as never)
+        .catch((x) => x);
+      expect(e).toBeInstanceOf(BloqueConfigError);
+      expect((e as Error).message).toContain(field);
+      for (const v of ['12345678', '04141234567', '4141234567', '1234']) {
+        expect((e as Error).message).not.toContain(v);
+      }
+    }
+    expect(calls).toHaveLength(0);
+  });
+
+  it('normalizes the beneficiary as the server does (trimmed, single spaces, upper-case id type)', async () => {
+    const calls = mockFetch([[201, VIEW]]);
+    await client().createPayout({
+      ...PARAMS,
+      beneficiary: {
+        name: '  Ana   Perez ',
+        idType: 'v' as never,
+        idNumber: ' 12345678 ',
+        bankCode: '0102',
+        phone: '04141234567 ',
+      },
+    });
+    expect((calls[0].body as { beneficiary: unknown }).beneficiary).toEqual({
+      name: 'Ana Perez',
+      id_type: 'V',
+      id_number: '12345678',
+      bank_code: '0102',
+      phone: '04141234567',
+    });
+  });
+
+  it('refuses a response for another payout reference, amount or destination', async () => {
     for (const over of [
-      { order_id: 'ord_other' },
+      { payout_ref: '00000000-0000-4000-8000-000000000000' },
       { amount: '1' },
       { destination: `0x${'cd'.repeat(32)}` },
     ]) {
