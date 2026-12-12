@@ -3,6 +3,7 @@ import { BaseClient, BloqueConfigError } from '@bloque/sdk-core';
 import { BankTransferClient } from './bank-transfer/bank-transfer-client';
 import type { SwapOrder } from './bank-transfer/types';
 import { BrebClient } from './breb/breb-client';
+import { C2pClient } from './c2p/c2p-client';
 import { ExternalUsBankSwapClient } from './external-us-bank/external-us-bank-client';
 import type {
   CancelSubscriptionResponse,
@@ -38,6 +39,7 @@ import type {
  * - spei: MXN pay-ins and payouts via SPEI
  * - pix: BRL pay-ins and payouts via PIX
  * - polygon: withdraw a USDC balance to a Polygon address (approved with the owner's passkey)
+ * - c2p: hand over a payer's C2P authorization for a VES pay-in
  */
 export class SwapClient extends BaseClient {
   readonly pse: PseClient;
@@ -48,6 +50,7 @@ export class SwapClient extends BaseClient {
   readonly spei: SpeiClient;
   readonly pix: PixClient;
   readonly polygon: PolygonClient;
+  readonly c2p: C2pClient;
 
   constructor(httpClient: HttpClient) {
     super(httpClient);
@@ -59,6 +62,7 @@ export class SwapClient extends BaseClient {
     this.spei = new SpeiClient(this.httpClient);
     this.pix = new PixClient(this.httpClient);
     this.polygon = new PolygonClient(this.httpClient);
+    this.c2p = new C2pClient(this.httpClient);
   }
   /**
    * Find available exchange rates
