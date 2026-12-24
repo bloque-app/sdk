@@ -13,6 +13,9 @@ import {
 import { idempotencyKeyInput, ORDER_KEY_NOTE } from '../../idempotency.ts';
 import type { BloqueClients } from '../../types.ts';
 
+/** How many orders `list_orders` shows. */
+const MAX_ORDERS = 50;
+
 export function registerSwapTools(
   server: McpServer,
   clients: BloqueClients,
@@ -44,11 +47,17 @@ export function registerSwapTools(
     'list_orders',
     {
       description:
-        'List your swap orders (PSE top-ups, bank cash-outs, BRE-B payouts) with their status and amounts in smallest units. Use it to check whether an order exists before creating another one.',
+        'List your swap orders (PSE top-ups, bank cash-outs, BRE-B payouts) newest first and at most 50, with their status and amounts in smallest units. Use it to check whether an order exists before creating another one.',
     },
     async () => {
       const { orders } = await clients.swap.listOrders();
-      const result = orders.map((order) => ({
+      // Newest first; an order without a date goes last.
+      const time = (at: string) => Date.parse(at) || 0;
+      const newest = [...orders].sort(
+        (a, b) => time(b.createdAt) - time(a.createdAt),
+      );
+      const left = newest.length - MAX_ORDERS;
+      const result = newest.slice(0, MAX_ORDERS).map((order) => ({
         id: order.id,
         status: order.status,
         fromAsset: order.fromAsset,
@@ -59,9 +68,16 @@ export function registerSwapTools(
         toAmount: order.toAmount,
         createdAt: order.createdAt,
       }));
-      return {
-        content: [{ type: 'text', text: JSON.stringify(result, null, 2) }],
-      };
+      const content = [
+        { type: 'text' as const, text: JSON.stringify(result, null, 2) },
+      ];
+      if (left > 0) {
+        content.push({
+          type: 'text',
+          text: `${left} more orders, older than these, were left out.`,
+        });
+      }
+      return { content };
     },
   );
 

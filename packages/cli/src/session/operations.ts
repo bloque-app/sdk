@@ -216,6 +216,15 @@ export class OperationStore {
     return record.saved as S;
   }
 
+  /** What was already created under a key, as `<step> <urn>`. */
+  made(key: string): string[] {
+    return ['account', 'polygon', 'card'].flatMap((step) => {
+      const sent = this.read<Sent>(`${step} ${key}`);
+      const urn = (sent?.result as { urn?: string } | undefined)?.urn;
+      return urn ? [`${step} ${urn}`] : [];
+    });
+  }
+
   /**
    * Creates a resource, or applies a setting, once per key and step: a repeat
    * reads what the first one made. Only its URN is saved.

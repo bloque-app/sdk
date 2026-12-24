@@ -13,7 +13,11 @@ import {
   splitOutcome,
 } from '../../approvals.ts';
 import { toRaw } from '../../currency.ts';
-import { CREATE_KEY_NOTE, idempotencyKeyInput } from '../../idempotency.ts';
+import {
+  CREATE_KEY_NOTE,
+  idempotencyKeyInput,
+  afterCreating,
+} from '../../idempotency.ts';
 import type { BloqueClients } from '../../types.ts';
 
 export function registerAccountWorkflows(
@@ -54,15 +58,24 @@ export function registerAccountWorkflows(
           ),
         load,
       );
-      const polygon = await operations.once(
+      const polygon = await afterCreating(
+        operations,
         idempotencyKey,
+        'create_account',
         'polygon',
-        () =>
-          clients.accounts.polygon.create(
-            { ledgerId: pocket.ledgerId, name },
-            { idempotencyKey: `${idempotencyKey}:polygon` },
+        `create_polygon_account (ledgerId "${pocket.ledgerId}"), once list_accounts does not show it`,
+        (advice) =>
+          operations.once(
+            idempotencyKey,
+            'polygon',
+            () =>
+              clients.accounts.polygon.create(
+                { ledgerId: pocket.ledgerId, name },
+                { idempotencyKey: `${idempotencyKey}:polygon` },
+              ),
+            load,
+            advice,
           ),
-        load,
       );
 
       let funding: ApprovalOutcome<TransferResult> | undefined;
@@ -72,25 +85,33 @@ export function registerAccountWorkflows(
           extra,
           `Fund account ${pocket.urn} with ${fundAmount} ${currency} from ${fundFromUrn}`,
           (approval) =>
-            operations.transfer(
-              `${idempotencyKey}:fund`,
-              {
-                sourceUrn: fundFromUrn,
-                destinationUrn: pocket.urn,
-                amount: rawAmount,
-                asset: asset as SupportedAsset,
-              },
-              () =>
-                clients.accounts.transfer(
+            afterCreating(
+              operations,
+              idempotencyKey,
+              'create_account',
+              'funding',
+              `transfer (destinationUrn "${pocket.urn}", idempotencyKey "${idempotencyKey}:fund"); if that stops too and list_account_movements does not show the transfer, with a new one`,
+              (advice) =>
+                operations.transfer(
+                  `${idempotencyKey}:fund`,
                   {
                     sourceUrn: fundFromUrn,
                     destinationUrn: pocket.urn,
                     amount: rawAmount,
                     asset: asset as SupportedAsset,
                   },
-                  { idempotencyKey: `${idempotencyKey}:fund`, approval },
+                  () =>
+                    clients.accounts.transfer(
+                      {
+                        sourceUrn: fundFromUrn,
+                        destinationUrn: pocket.urn,
+                        amount: rawAmount,
+                        asset: asset as SupportedAsset,
+                      },
+                      { idempotencyKey: `${idempotencyKey}:fund`, approval },
+                    ),
+                  advice,
                 ),
-              `Account ${pocket.urn} was already created: do not repeat create_account. Only if the transfer is not there, send it with transfer (destinationUrn "${pocket.urn}") and a new idempotencyKey.`,
             ),
           {
             repeatWith: repeatStepWith(

@@ -1359,7 +1359,7 @@ describe('card settings with a lost answer', () => {
       expect(late.text).toContain('get_account');
       expect(late.text).toContain(created);
       expect(late.text).toContain(`do not repeat ${tool}`);
-      expect(late.text).not.toContain('a new idempotencyKey');
+      expect(late.text).not.toContain('send it with a new idempotencyKey');
       expect(patches()).toBe(2);
     },
   );
@@ -1408,5 +1408,202 @@ describe('an order that may exist', () => {
     expect(JSON.parse(text)).toEqual([
       { id: 'ord-9', status: 'pending', fromAmount: '10' },
     ]);
+  });
+});
+
+/** Requests that answer `status` instead, while `failing.on`. */
+function failWhen(
+  status: number,
+  matches: (method: string, url: URL) => boolean,
+) {
+  const failing = { on: true };
+  const answer = globalThis.fetch;
+  globalThis.fetch = (async (to: string | URL, init?: RequestInit) => {
+    const response = await answer(to, init);
+    return failing.on && matches(init?.method ?? 'GET', new URL(String(to)))
+      ? json(status, { message: 'no' })
+      : response;
+  }) as typeof fetch;
+  return failing;
+}
+
+const NEW_CARD = 'did:bloque:account:card:new-';
+const NEW_ACCOUNT = 'did:bloque:account:virtual:new-';
+
+const write = (suffix: string) => (method: string, url: URL) =>
+  method !== 'GET' && url.pathname.endsWith(suffix);
+const STEP_FAILS = {
+  polygon: write('/api/mediums/polygon'),
+  card: write('/api/mediums/card'),
+  activation: (method: string, url: URL) =>
+    method === 'GET' &&
+    decodeURIComponent(url.pathname).startsWith(`/api/accounts/${NEW_CARD}`),
+  settings: (method: string) => method === 'PATCH',
+  funding: write('/transfer'),
+};
+
+const WORKFLOWS = {
+  create_card: {
+    args: {
+      fundFromUrn: ACC,
+      fundAmount: '5',
+      allowedCategories: ['food'],
+    },
+    steps: ['polygon', 'card', 'activation', 'settings', 'funding'],
+  },
+  create_disposable_card: {
+    args: { sourceUrn: ACC, amount: '5', allowedCategories: ['food'] },
+    steps: ['polygon', 'card', 'activation', 'settings', 'funding'],
+  },
+  create_account: {
+    args: { fundFromUrn: ACC, fundAmount: '5' },
+    steps: ['polygon', 'funding'],
+  },
+  add_spending_category: {
+    args: {
+      cardUrn: CARD,
+      categoryName: 'food',
+      categories: ['food'],
+      fundFromUrn: ACC,
+      fundAmount: '5',
+    },
+    steps: ['polygon', 'settings', 'funding'],
+  },
+} as const;
+
+describe('an error after something was created', () => {
+  it.each(
+    Object.entries(WORKFLOWS).flatMap(([tool, { args, steps }]) =>
+      steps.flatMap((step) =>
+        [400, 502].map((status) => [tool, step, status, args] as const),
+      ),
+    ),
+  )('%s, %s step, %d: says what exists', async (tool, step, status, args) => {
+    backend();
+    failWhen(status, STEP_FAILS[step]);
+    const { clock, run } = clocked();
+    const keyed = { ...args, idempotencyKey: 'operation-1' };
+    const first = await run(tool, keyed);
+    clock.now = 51 * MINUTES;
+    const late = await run(tool, keyed);
+    for (const { isError, text } of [first, late]) {
+      expect(isError).toBe(true);
+      // The card once it exists; until then, the account.
+      const card =
+        tool.endsWith('card') && step !== 'polygon' && step !== 'card';
+      expect(text).toContain(card ? NEW_CARD : NEW_ACCOUNT);
+      expect(text).toContain(`The ${step} step failed`);
+      expect(text).toContain(`do not repeat ${tool} with a new idempotencyKey`);
+      expect(text).toContain('the same idempotencyKey');
+      expect(text).not.toContain('send it with a new idempotencyKey');
+      if (step === 'funding') expect(text).toContain('operation-1:fund');
+    }
+  });
+
+  it.each(
+    ['create_card', 'create_disposable_card'].flatMap((tool) =>
+      ['virtual', 'polygon'].map((medium) => [tool, medium] as const),
+    ),
+  )(
+    '%s names the card when a repeat cannot read the %s account',
+    async (tool, medium) => {
+      backend();
+      const failing = failWhen(
+        502,
+        (method, url) =>
+          method === 'GET' &&
+          decodeURIComponent(url.pathname).startsWith(
+            `/api/accounts/did:bloque:account:${medium}:new-`,
+          ),
+      );
+      failing.on = false;
+      const { run } = clocked();
+      const args = {
+        ...WORKFLOWS[tool as 'create_card'].args,
+        idempotencyKey: 'operation-1',
+      };
+      await run(tool, args);
+      failing.on = true;
+      const again = await run(tool, args);
+      expect(again.isError).toBe(true);
+      expect(again.text).toContain(NEW_CARD);
+      expect(again.text).toContain(`do not repeat ${tool} with a new`);
+      expect(again.text).not.toContain('create_raw_card');
+    },
+  );
+
+  it('create_card names the card when a repeat cannot read the given account', async () => {
+    backend();
+    const failing = failWhen(
+      502,
+      (method, url) =>
+        method === 'GET' &&
+        decodeURIComponent(url.pathname) === `/api/accounts/${ACC}`,
+    );
+    failing.on = false;
+    const { run } = clocked();
+    const args = { accountUrn: ACC, idempotencyKey: 'operation-1' };
+    await run('create_card', args);
+    failing.on = true;
+    const again = await run('create_card', args);
+    expect(again.text).toContain(NEW_CARD);
+    expect(again.text).toContain('do not repeat create_card with a new');
+  });
+
+  it('a card whose activation failed is not created again', async () => {
+    const calls = backend();
+    const failing = failWhen(502, STEP_FAILS.activation);
+    const { clock, run } = clocked();
+    const args = { idempotencyKey: 'operation-1' };
+    await run('create_card', args);
+    failing.on = false;
+    clock.now = 24 * 60 * MINUTES;
+    const again = await run('create_card', args);
+    expect(again.isError).toBeFalsy();
+    expect(writes(calls, '/api/mediums/card')).toHaveLength(1);
+  });
+});
+
+describe('list_orders with many orders', () => {
+  it('shows the 50 newest, and says how many were left out', async () => {
+    backend();
+    const answer = globalThis.fetch;
+    const day = (n: number) => new Date(Date.UTC(2026, 0, 1 + n)).toISOString();
+    // 59 dated, out of order, and one without a date.
+    const orders = [
+      { id: 'undated' },
+      ...Array.from({ length: 59 }, (_, i) => {
+        const n = (i * 7) % 59;
+        return { id: `ord-${n}`, created_at: day(n) };
+      }),
+    ];
+    let listed = orders;
+    globalThis.fetch = (async (url: string | URL, init?: RequestInit) => {
+      const response = await answer(url, init);
+      return new URL(String(url)).pathname.startsWith('/api/order/taker/')
+        ? json(200, { orders: listed })
+        : response;
+    }) as typeof fetch;
+    const read = async () => {
+      const client = await start();
+      const result = (await client.callTool({
+        name: 'list_orders',
+        arguments: {},
+      })) as { content: Array<{ text: string }> };
+      return result.content.map((c) => c.text);
+    };
+    const [list, left] = await read();
+    const ids = (JSON.parse(list as string) as Array<{ id: string }>).map(
+      (o) => o.id,
+    );
+    expect(ids).toEqual(Array.from({ length: 50 }, (_, i) => `ord-${58 - i}`));
+    expect(left).toContain('10 more orders');
+
+    listed = orders.slice(0, 3);
+    const [few, nothing] = await read();
+    expect(
+      (JSON.parse(few as string) as Array<{ id: string }>).map((o) => o.id),
+    ).toEqual(['ord-7', 'ord-0', 'undated']);
+    expect(nothing).toBeUndefined();
   });
 });

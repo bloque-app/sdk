@@ -20,6 +20,7 @@ import {
   CARD_SETTINGS_NOTE,
   CREATE_KEY_NOTE,
   idempotencyKeyInput,
+  afterCreating,
 } from '../../idempotency.ts';
 import type { BloqueClients } from '../../types.ts';
 
@@ -63,19 +64,25 @@ export function matchDomain(domain: string, allowedWebsites: unknown): boolean {
   });
 }
 
+/** Waits for a new card, and returns it once it is active. */
 async function pollUntilActive(
   clients: BloqueClients,
   urn: string,
-  timeoutMs = 30_000,
+  timeoutMs = 60_000,
   intervalMs = 2_000,
-): Promise<string> {
+) {
   const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    const account = await clients.accounts.get(urn);
-    if (account.status === 'active') return account.status;
+  for (;;) {
+    const card: any = await clients.accounts.get(urn);
+    if (card.status === 'active') return card;
+    if (card.status === 'creation_failed') {
+      throw new Error(`Card creation failed: ${urn}`);
+    }
+    if (Date.now() >= deadline) {
+      throw new Error(`The card is not active yet: ${urn}`);
+    }
     await new Promise((r) => setTimeout(r, intervalMs));
   }
-  return 'pending';
 }
 
 export function registerCardWorkflows(
@@ -166,12 +173,21 @@ export function registerCardWorkflows(
         let polygon: { urn: string; address: string; network: string };
 
         if (accountUrn) {
-          const existing = await clients.accounts.get(accountUrn);
+          // On a repeat the card may exist, so these reads can name it too.
+          const [existing, polygonList] = await afterCreating(
+            operations,
+            idempotencyKey,
+            'create_card',
+            'account',
+            'get_account to check what exists',
+            () =>
+              Promise.all([
+                clients.accounts.get(accountUrn),
+                clients.accounts.list({ medium: 'polygon' } as any),
+              ]),
+          );
           ledgerId = existing.ledgerId;
           virtualAccount = { urn: accountUrn, ledgerId };
-          const polygonList = await clients.accounts.list({
-            medium: 'polygon',
-          } as any);
           const match = polygonList.accounts.find(
             (a: any) => a.ledgerId === ledgerId,
           ) as { urn: string; address: string; network: string } | undefined;
@@ -179,25 +195,43 @@ export function registerCardWorkflows(
             ? { urn: match.urn, address: match.address, network: match.network }
             : { urn: '', address: '', network: '' };
         } else {
-          const pocket = await operations.once(
+          const pocket = await afterCreating(
+            operations,
             idempotencyKey,
+            'create_card',
             'account',
-            () =>
-              clients.accounts.virtual.create(
-                { name },
-                { idempotencyKey: `${idempotencyKey}:account` },
+            'get_account to check what exists',
+            (advice) =>
+              operations.once(
+                idempotencyKey,
+                'account',
+                () =>
+                  clients.accounts.virtual.create(
+                    { name },
+                    { idempotencyKey: `${idempotencyKey}:account` },
+                  ),
+                load,
+                advice,
               ),
-            load,
           );
-          const poly = await operations.once(
+          const poly = await afterCreating(
+            operations,
             idempotencyKey,
+            'create_card',
             'polygon',
-            () =>
-              clients.accounts.polygon.create(
-                { ledgerId: pocket.ledgerId, name },
-                { idempotencyKey: `${idempotencyKey}:polygon` },
+            `create_polygon_account and create_raw_card (ledgerId "${pocket.ledgerId}"), once list_accounts does not show them`,
+            (advice) =>
+              operations.once(
+                idempotencyKey,
+                'polygon',
+                () =>
+                  clients.accounts.polygon.create(
+                    { ledgerId: pocket.ledgerId, name },
+                    { idempotencyKey: `${idempotencyKey}:polygon` },
+                  ),
+                load,
+                advice,
               ),
-            load,
           );
           ledgerId = pocket.ledgerId;
           virtualAccount = { urn: pocket.urn, ledgerId: pocket.ledgerId };
@@ -208,17 +242,34 @@ export function registerCardWorkflows(
           };
         }
 
-        const card = await operations.once(
+        const made = await afterCreating(
+          operations,
           idempotencyKey,
+          'create_card',
           'card',
-          () =>
-            clients.accounts.card.create(
-              { ledgerId, name, webhookUrl },
-              { waitLedger: true, idempotencyKey: `${idempotencyKey}:card` },
+          `create_raw_card (ledgerId "${ledgerId}"), once list_cards does not show the card`,
+          (advice) =>
+            operations.once(
+              idempotencyKey,
+              'card',
+              () =>
+                clients.accounts.card.create(
+                  { ledgerId, name, webhookUrl },
+                  { idempotencyKey: `${idempotencyKey}:card` },
+                ),
+              // Read by the activation step.
+              async (urn) => ({ urn }),
+              advice,
             ),
-          load,
         );
-        await pollUntilActive(clients, card.urn);
+        const card = await afterCreating(
+          operations,
+          idempotencyKey,
+          'create_card',
+          'activation',
+          'get_account to check it, then update_card_metadata and fund_card as needed',
+          () => pollUntilActive(clients, made.urn),
+        );
 
         const mccs = resolveMccs(allowedCategories, allowedMccs);
         const normalizedWebsites = (websites ?? [])
@@ -236,13 +287,24 @@ export function registerCardWorkflows(
           if (normalizedWebsites.length > 0) {
             metadata.allowed_websites = normalizedWebsites;
           }
-          await operations.once(
+          await afterCreating(
+            operations,
             idempotencyKey,
+            'create_card',
             'settings',
-            () =>
-              clients.accounts.card.updateMetadata({ urn: card.urn, metadata }),
-            load,
-            `Card ${card.urn} was already created: do not repeat create_card. If its settings are missing, set them with update_card_metadata; then fund it with fund_card if it needs funds.`,
+            `update_card_metadata (check the card with get_account first), then fund_card (idempotencyKey "${idempotencyKey}:fund") if it needs funds`,
+            (advice) =>
+              operations.once(
+                idempotencyKey,
+                'settings',
+                () =>
+                  clients.accounts.card.updateMetadata({
+                    urn: card.urn,
+                    metadata,
+                  }),
+                load,
+                advice,
+              ),
           );
         }
 
@@ -253,25 +315,33 @@ export function registerCardWorkflows(
             extra,
             `Fund card ${card.urn} (account ${virtualAccount.urn}) with ${fundAmount} ${currency} from ${fundFromUrn}`,
             (approval) =>
-              operations.transfer(
-                `${idempotencyKey}:fund`,
-                {
-                  sourceUrn: fundFromUrn,
-                  destinationUrn: virtualAccount.urn,
-                  amount: rawAmount,
-                  asset: asset as SupportedAsset,
-                },
-                () =>
-                  clients.accounts.transfer(
+              afterCreating(
+                operations,
+                idempotencyKey,
+                'create_card',
+                'funding',
+                `fund_card (cardUrn "${card.urn}", idempotencyKey "${idempotencyKey}:fund"); if that stops too and list_account_movements does not show the transfer, with a new one`,
+                (advice) =>
+                  operations.transfer(
+                    `${idempotencyKey}:fund`,
                     {
                       sourceUrn: fundFromUrn,
                       destinationUrn: virtualAccount.urn,
                       amount: rawAmount,
                       asset: asset as SupportedAsset,
                     },
-                    { idempotencyKey: `${idempotencyKey}:fund`, approval },
+                    () =>
+                      clients.accounts.transfer(
+                        {
+                          sourceUrn: fundFromUrn,
+                          destinationUrn: virtualAccount.urn,
+                          amount: rawAmount,
+                          asset: asset as SupportedAsset,
+                        },
+                        { idempotencyKey: `${idempotencyKey}:fund`, approval },
+                      ),
+                    advice,
                   ),
-                `Card ${card.urn} was already created: do not repeat create_card. Only if the transfer is not there, fund that card with fund_card (cardUrn "${card.urn}") and a new idempotencyKey.`,
               ),
             {
               repeatWith: repeatStepWith(
@@ -385,37 +455,72 @@ export function registerCardWorkflows(
           webhookUrl,
         });
         const load = (urn: string) => clients.accounts.get(urn);
-        const pocket = await operations.once(
+        const pocket = await afterCreating(
+          operations,
           idempotencyKey,
+          'create_disposable_card',
           'account',
-          () =>
-            clients.accounts.virtual.create(
-              { name },
-              { idempotencyKey: `${idempotencyKey}:account` },
+          'get_account to check what exists',
+          (advice) =>
+            operations.once(
+              idempotencyKey,
+              'account',
+              () =>
+                clients.accounts.virtual.create(
+                  { name },
+                  { idempotencyKey: `${idempotencyKey}:account` },
+                ),
+              load,
+              advice,
             ),
-          load,
         );
-        const polygon = await operations.once(
+        const polygon = await afterCreating(
+          operations,
           idempotencyKey,
+          'create_disposable_card',
           'polygon',
-          () =>
-            clients.accounts.polygon.create(
-              { ledgerId: pocket.ledgerId, name },
-              { idempotencyKey: `${idempotencyKey}:polygon` },
+          `create_polygon_account and create_raw_card (ledgerId "${pocket.ledgerId}"), once list_accounts does not show them`,
+          (advice) =>
+            operations.once(
+              idempotencyKey,
+              'polygon',
+              () =>
+                clients.accounts.polygon.create(
+                  { ledgerId: pocket.ledgerId, name },
+                  { idempotencyKey: `${idempotencyKey}:polygon` },
+                ),
+              load,
+              advice,
             ),
-          load,
         );
-        const card = await operations.once(
+        const made = await afterCreating(
+          operations,
           idempotencyKey,
+          'create_disposable_card',
           'card',
-          () =>
-            clients.accounts.card.create(
-              { ledgerId: pocket.ledgerId, name, webhookUrl },
-              { waitLedger: true, idempotencyKey: `${idempotencyKey}:card` },
+          `create_raw_card (ledgerId "${pocket.ledgerId}"), once list_cards does not show the card`,
+          (advice) =>
+            operations.once(
+              idempotencyKey,
+              'card',
+              () =>
+                clients.accounts.card.create(
+                  { ledgerId: pocket.ledgerId, name, webhookUrl },
+                  { idempotencyKey: `${idempotencyKey}:card` },
+                ),
+              // Read by the activation step.
+              async (urn) => ({ urn }),
+              advice,
             ),
-          load,
         );
-        await pollUntilActive(clients, card.urn);
+        const card = await afterCreating(
+          operations,
+          idempotencyKey,
+          'create_disposable_card',
+          'activation',
+          'get_account to check it, then update_card_metadata and fund_card as needed',
+          () => pollUntilActive(clients, made.urn),
+        );
 
         const mccs = resolveMccs(allowedCategories, allowedMccs);
         const normalizedWebsites = (websites ?? [])
@@ -433,13 +538,24 @@ export function registerCardWorkflows(
           if (normalizedWebsites.length > 0) {
             metadata.allowed_websites = normalizedWebsites;
           }
-          await operations.once(
+          await afterCreating(
+            operations,
             idempotencyKey,
+            'create_disposable_card',
             'settings',
-            () =>
-              clients.accounts.card.updateMetadata({ urn: card.urn, metadata }),
-            load,
-            `Disposable card ${card.urn} was already created: do not repeat create_disposable_card. If its settings are missing, set them with update_card_metadata; then fund it with fund_card if it needs funds.`,
+            `update_card_metadata (check the card with get_account first), then fund_card (idempotencyKey "${idempotencyKey}:fund") if it needs funds`,
+            (advice) =>
+              operations.once(
+                idempotencyKey,
+                'settings',
+                () =>
+                  clients.accounts.card.updateMetadata({
+                    urn: card.urn,
+                    metadata,
+                  }),
+                load,
+                advice,
+              ),
           );
         }
 
@@ -448,25 +564,33 @@ export function registerCardWorkflows(
           extra,
           `Fund disposable card ${card.urn} (account ${pocket.urn}) with ${amount} ${currency} from ${sourceUrn}`,
           (approval) =>
-            operations.transfer(
-              `${idempotencyKey}:fund`,
-              {
-                sourceUrn,
-                destinationUrn: pocket.urn,
-                amount: rawAmount,
-                asset: asset as SupportedAsset,
-              },
-              () =>
-                clients.accounts.transfer(
+            afterCreating(
+              operations,
+              idempotencyKey,
+              'create_disposable_card',
+              'funding',
+              `fund_card (cardUrn "${card.urn}", idempotencyKey "${idempotencyKey}:fund"); if that stops too and list_account_movements does not show the transfer, with a new one`,
+              (advice) =>
+                operations.transfer(
+                  `${idempotencyKey}:fund`,
                   {
                     sourceUrn,
                     destinationUrn: pocket.urn,
                     amount: rawAmount,
                     asset: asset as SupportedAsset,
                   },
-                  { idempotencyKey: `${idempotencyKey}:fund`, approval },
+                  () =>
+                    clients.accounts.transfer(
+                      {
+                        sourceUrn,
+                        destinationUrn: pocket.urn,
+                        amount: rawAmount,
+                        asset: asset as SupportedAsset,
+                      },
+                      { idempotencyKey: `${idempotencyKey}:fund`, approval },
+                    ),
+                  advice,
                 ),
-              `Disposable card ${card.urn} was already created: do not repeat create_disposable_card. Only if the transfer is not there, fund that card with fund_card (cardUrn "${card.urn}") and a new idempotencyKey.`,
             ),
           {
             repeatWith: repeatStepWith(

@@ -1,4 +1,5 @@
 import { z } from 'zod/v4';
+import type { OperationStore } from '../session/operations.ts';
 
 const keyInput = (pattern: RegExp) =>
   z
@@ -32,3 +33,35 @@ export const CREATE_KEY_NOTE =
 /** Added to the tools that also set up a card. */
 export const CARD_SETTINGS_NOTE =
   'Card settings with no result are sent again within the same 50 minutes; after that the tool stops: check the card with get_account.';
+
+/**
+ * Runs a step of a workflow. If something was already created under its key,
+ * an error says what, and how to go on without creating it again. `run` gets
+ * that same advice, to end its own message with.
+ */
+export async function afterCreating<T>(
+  operations: OperationStore,
+  key: string,
+  tool: string,
+  step: string,
+  finish: string,
+  run: (advice?: string) => Promise<T>,
+): Promise<T> {
+  const made = operations.made(key);
+  if (made.length === 0) return await run();
+  // Once there is a card, nothing that would create one is offered.
+  const early = step === 'account' || step === 'polygon';
+  const how =
+    early && made.some((m) => m.startsWith('card '))
+      ? 'get_account to check what exists'
+      : finish;
+  const advice = `Already created: ${made.join(', ')}. The ${step} step failed: do not repeat ${tool} with a new idempotencyKey. Repeat this call with the same idempotencyKey, or finish with ${how}.`;
+  try {
+    return await run(advice);
+  } catch (err) {
+    if (err instanceof Error && !err.message.includes(advice)) {
+      err.message = `${err.message} ${advice}`;
+    }
+    throw err;
+  }
+}
