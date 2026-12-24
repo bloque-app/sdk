@@ -339,6 +339,124 @@ describe('RutentIntakeClient', () => {
     }
   });
 
+  it('reports an order handed on as its own state, with its linked orders', async () => {
+    const handed = fx('told-exists-handed-on');
+    const part = fx('told-exists-stuck-with-a-part-handed-on');
+    const settled = fx('told-exists-stuck-settled');
+    const { client } = fake({
+      '/v1/told': [
+        [200, handed],
+        [200, part],
+        [
+          200,
+          {
+            ...settled,
+            status: { ...settled.status, linked_orders: ['ord-29'] },
+          },
+        ],
+      ],
+    });
+    expect(await client.status('k|ord-28')).toEqual({
+      orderId: 'k|ord-28',
+      state: 'handed_on',
+      linkedOrders: handed.status.linked_orders,
+    });
+    expect(await client.status('k|ord-28')).toEqual({
+      orderId: 'k|ord-28',
+      state: 'stuck',
+      reason: part.status.class,
+      linkedOrders: part.status.linked_orders,
+    });
+    expect(await client.status('k|ord-28')).toMatchObject({
+      state: 'returned_to_origin',
+      linkedOrders: ['ord-29'],
+    });
+  });
+
+  it('refuses a handed-on or linked order list that names no order', async () => {
+    const handed = (linked_orders: unknown) => [
+      200,
+      {
+        told: 'exists',
+        order: 'ord-28',
+        status: { status: 'handed_on', linked_orders },
+      },
+    ];
+    const stuck = fx('told-exists-stuck');
+    const { client } = fake({
+      '/v1/told': [
+        handed(undefined) as Reply,
+        handed([]) as Reply,
+        handed('ord-29') as Reply,
+        handed(['']) as Reply,
+        handed([29]) as Reply,
+        [200, { ...stuck, status: { ...stuck.status, linked_orders: [] } }],
+      ],
+    });
+    for (let i = 0; i < 6; i++) {
+      await expect(client.status('k|ord-28')).rejects.toThrow('linked orders');
+    }
+  });
+
+  it('an order handed on has started: it reads as placed and is not opened again', async () => {
+    const handed = fx('told-exists-handed-on');
+    const quoteId = `k|ord-28|2026-12-03T15:05:00Z|${DIGEST.algorithm}|${DIGEST.value}`;
+    const { client, calls } = fake({
+      '/v1/accept': [[200, handed]],
+      '/v1/told': [
+        [200, handed],
+        [200, handed],
+      ],
+    });
+    expect(await client.accept(quoteId, { idempotencyKey: 's-1' })).toEqual({
+      orderId: 'k|ord-28',
+      quoteId,
+    });
+    const orderId = `${placementKey('s-1')}|ord-28`;
+    expect(
+      await client.placed({ idempotencyKey: 's-1', quoteIds: [] }),
+    ).toEqual({ orderId, quoteId: orderId });
+    await expect(
+      client.quote({ ...REQUEST, placementKey: 's-1' }),
+    ).rejects.toThrow('already placed');
+    expect(calls.map((c) => c.path)).toEqual([
+      '/v1/accept',
+      '/v1/told',
+      '/v1/told',
+    ]);
+  });
+
+  it('a state it does not know is an error that names it', async () => {
+    const { client } = fake({
+      '/v1/told': [
+        [200, { told: 'exists', order: 'o', status: { status: 'teleported' } }],
+      ],
+    });
+    await expect(client.status('k|o')).rejects.toThrow('teleported');
+  });
+
+  it('reads past optional fields it does not know', async () => {
+    const extra = {
+      payer_instructions: [{ part: 0, instruction: {} }],
+      a_later_field: 'x',
+    };
+    const a = happy();
+    const quoted = fx('told-exists-quoted');
+    const accepted = fx('told-exists-accepted');
+    a['/v1/quote'] = [
+      [200, { ...quoted, status: { ...quoted.status, ...extra } }],
+    ];
+    a['/v1/told'] = [
+      [200, { ...accepted, status: { ...accepted.status, ...extra } }],
+    ];
+    const { client } = fake(a);
+    expect(await client.quote(REQUEST)).toHaveLength(1);
+    expect(await client.status('k|ord-26')).toEqual({
+      orderId: 'k|ord-26',
+      state: 'accepted',
+    });
+  });
+
   it('a placement opens its own order once; a retry quotes that order, no second session', async () => {
     const a = happy();
     a['/v1/told'] = [

@@ -58,8 +58,20 @@ function outcome(evidence: unknown, at: unknown) {
   return { evidence, at };
 }
 
+/** The orders a status names: at least one id. */
+function linkedOrders(ids: unknown): string[] {
+  if (
+    !Array.isArray(ids) ||
+    ids.length === 0 ||
+    !ids.every((id) => typeof id === 'string' && id)
+  ) {
+    throw new RutentProtocolError('told answered no usable linked orders');
+  }
+  return ids;
+}
+
 /** Statuses of an order that has started: accept placed it. */
-const STARTED = new Set(['accepted', 'delivered', 'stuck']);
+const STARTED = new Set(['accepted', 'delivered', 'stuck', 'handed_on']);
 
 /**
  * The intake key for a placement: the same for every retry of one placement,
@@ -107,7 +119,8 @@ function split(id: string, parts: number, what: string): string[] {
  *   `key|order|validUntil|algorithm|digest`. Opaque; keep it server-side.
  * - `requote()`: `quote` on the order a quote id names.
  * - `accept()`: `accept` with the digest exactly as told. Safe to repeat; an
- *   order that has started (accepted, delivered, stuck) reads as placed.
+ *   order that has started (accepted, delivered, stuck, handed on) reads as
+ *   placed.
  *   The id it returns is `key|order`, so `status()` can `told` by key.
  * - `placed()`: `told` under the placement's key and each quote's key; the
  *   first order that has started is the placement.
@@ -359,7 +372,18 @@ export class RutentIntakeClient implements RutentPort {
           state: 'completed',
           ...outcome(s.evidence, s.at),
         };
-      case 'stuck':
+      case 'handed_on':
+        return {
+          orderId: id,
+          state: 'handed_on',
+          linkedOrders: linkedOrders(s.linked_orders),
+        };
+      case 'stuck': {
+        // Present where part of the order's value went on to other orders.
+        const linked =
+          s.linked_orders === undefined
+            ? {}
+            : { linkedOrders: linkedOrders(s.linked_orders) };
         if (s.resolution) {
           if (s.resolution.to !== 'origin') {
             throw new RutentProtocolError(
@@ -371,13 +395,22 @@ export class RutentIntakeClient implements RutentPort {
             state: 'returned_to_origin',
             reason: String(s.class),
             ...outcome(s.resolution.evidence, s.resolution.at),
+            ...linked,
           };
         }
-        return { orderId: id, state: 'stuck', reason: String(s.class) };
+        return {
+          orderId: id,
+          state: 'stuck',
+          reason: String(s.class),
+          ...linked,
+        };
+      }
     }
     // Intake 2.0.0's status list is closed: any other tag is a breaking
     // change on rutent's side, never something to guess at.
-    throw new RutentProtocolError(`told answered an unknown status`);
+    throw new RutentProtocolError(
+      `told answered an unknown status "${s.status}"`,
+    );
   }
 
   private endpoint(node: unknown, e: RouteEndpoint) {

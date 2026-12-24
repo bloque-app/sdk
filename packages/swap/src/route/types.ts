@@ -92,7 +92,12 @@ export type RutentOrderState =
    * `reason` is the class it was stuck for; `evidence` and `at` are the
    * settlement's. (Settled on to the destination, it reads `completed`.)
    */
-  | 'returned_to_origin';
+  | 'returned_to_origin'
+  /**
+   * Was stuck, and its value went on to other orders, named in
+   * `linkedOrders`. They carry it from here; this order moves nothing more.
+   */
+  | 'handed_on';
 
 export interface RutentOrderStatus {
   orderId: string;
@@ -110,6 +115,12 @@ export interface RutentOrderStatus {
   evidence?: string;
   /** When rutent's log recorded that outcome (ISO 8601), with `evidence`. */
   at?: string;
+  /**
+   * rutent's ids of the orders this order's value went on to: always on
+   * `handed_on`, and on `stuck` or `returned_to_origin` when a part was handed
+   * on. They aren't ids `status()` takes.
+   */
+  linkedOrders?: string[];
 }
 
 /**
