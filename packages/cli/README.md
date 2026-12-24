@@ -27,7 +27,7 @@ Your agent handles the rest — creating accounts, issuing cards, moving money, 
 
 ## How It Works
 
-The CLI installs an [MCP server](https://modelcontextprotocol.io/) that gives your AI agent access to 40 financial tools. When you ask your agent to create a card, it calls `create_card` behind the scenes — you never need to learn the tool names.
+The CLI installs an [MCP server](https://modelcontextprotocol.io/) that gives your AI agent access to 54 financial tools. When you ask your agent to create a card, it calls `create_card` behind the scenes — you never need to learn the tool names.
 
 Every card is a **crypto card**: it automatically gets a virtual account (holds the balance) and a Polygon address (receives USDC). You can top up via crypto, PSE bank transfer, or internal transfer.
 
@@ -181,13 +181,14 @@ Every tool that moves money or creates something billable (transfers, swap order
 - A **new operation** takes a new value, for example a UUID.
 - A **retry** of the same operation, after an error, a lost answer or a restart, takes the same value and the same inputs.
 - The same value with another amount, asset, destination or tool is refused on your machine and nothing is sent.
-- A retry returns what the first attempt got, without sending it again: the transfer, the order, or the card, account or key it created. Settings a tool already applied to a card are not applied again, so later changes stay.
-- If the answer was lost, it is sent again only during the first 50 minutes; a retried order uses the quote of the first attempt. After that the tool stops. Look before you use a new value: `list_account_movements` for a transfer or an order, `list_cards` or `list_accounts` for a card, account or BRE-B key.
-- The same applies if a retried order or creation is answered with a conflict (409): it may exist already, so look first.
-- If an order fails because its quote expired (`E_RATE_EXPIRED`), no order was created: start again with a new value.
-- Tools with several steps derive one key per step (`<key>:account`, `<key>:polygon`, `<key>:card`, `<key>:fund`). If the funding's answer was lost and the 50 minutes have passed, the error names what was already created: fund that with `fund_card` or `transfer` instead of repeating the whole tool.
+- A retry of something that returned a result does not send it again. A transfer returns the same result. An order returns a saved summary (order id, status, amounts, the rate and the checkout link, where the first answer had them), and says so. A card, account or key is read again. Card settings a tool already applied are not applied again, so later changes stay.
+- If no result came back, whether the answer was lost or the call ended in an error, it is sent again only during the first 50 minutes; an order is sent with the quote of the first attempt. After that the tool stops. The exception is a first try answered with a request for passkey approval: nothing ran, so it can be repeated at any time.
+- After the tool stops, look before you use a new value: `list_account_movements` for a transfer, `list_cards` or `list_accounts` for a card, account or BRE-B key, `get_account` for card settings.
+- An order may exist: check `list_orders` (an unpaid order does not show in the account movements) and ask the account's owner before creating another one. Never pay two checkout links. For a payout, also check the pending balance with `get_balance`.
+- A retried order or creation answered with a conflict (409) may exist already: look in the same way first. The same goes for an order whose retry fails because its quote expired (`E_RATE_EXPIRED`).
+- Tools with several steps derive one key per step (`<key>:account`, `<key>:polygon`, `<key>:card`, `<key>:fund`). Card settings are applied before funding. When a tool stops at the settings or the funding, the error names what was already created: finish with `update_card_metadata`, `fund_card` or `transfer` instead of repeating the whole tool.
 
-To do this the CLI keeps small files in `~/.bloque/operations` (one per key, and one for each step sent under it), readable only by you. They hold the results a retry returns, such as a payment's checkout link. If it cannot write them, it sends nothing.
+To do this the CLI keeps small files in `~/.bloque/operations`, readable only by you. For each key they hold a fingerprint of the request, the tool and the quote used (for a BRE-B payout, also the id of the key resolution); for each step sent, when it was sent and its result: a transfer's queue id, status and message, an order's summary as above, or the identifier of what was created or set up. They do not hold the names, ID numbers or account numbers you give. If the CLI cannot write them, it sends nothing.
 
 `bloque payout create` is keyed by its `--payout-ref`: one withdrawal per reference.
 
@@ -245,7 +246,7 @@ The approval link carries a one-time token. Share it only with the account owner
 </details>
 
 <details>
-<summary>Primitives — 38 low-level tools (click to expand)</summary>
+<summary>Primitives — 39 low-level tools (click to expand)</summary>
 
 | Domain | Tools |
 |--------|-------|
@@ -258,7 +259,7 @@ The approval link carries a one-time token. Share it only with the account owner
 | API keys | `list_api_keys`, `get_api_key`, `revoke_api_key`, `rotate_api_key` |
 | Transfers | `transfer`, `batch_transfer` |
 | History | `list_transactions`, `list_account_movements` |
-| Swap | `find_rates`, `list_pse_banks`, `create_pse_order`, `create_bank_transfer_order`, `create_breb_order` |
+| Swap | `find_rates`, `list_pse_banks`, `list_orders`, `create_pse_order`, `create_bank_transfer_order`, `create_breb_order` |
 | Approvals | `check_approval` |
 
 </details>
