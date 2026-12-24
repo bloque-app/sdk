@@ -183,6 +183,7 @@ Every tool that moves money or creates something billable (transfers, swap order
 - The same value with another amount, asset, destination or tool is refused on your machine and nothing is sent.
 - A retried order uses the quote of the first attempt. If it fails because that quote expired (`E_RATE_EXPIRED`), no order was created: start again with a new value.
 - Tools with several steps derive one key per step (`<key>:account`, `<key>:polygon`, `<key>:card`, `<key>:fund`), and do not create again what they already created.
+- Retry a creation (a card, an account, a BRE-B key) within the hour. If its answer was lost, the server recognizes the key for one hour only. After that, list your accounts first: the retry could create a second one.
 
 To do this the CLI keeps one small file per key in `~/.bloque/operations`, readable only by you. If it cannot write it, it sends nothing.
 
