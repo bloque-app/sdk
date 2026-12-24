@@ -10,7 +10,7 @@ import {
   runWithApproval,
 } from '../../approvals.ts';
 import { humanizeBalance } from '../../currency.ts';
-import { idempotencyKeyInput } from '../../idempotency.ts';
+import { CREATE_KEY_NOTE, idempotencyKeyInput } from '../../idempotency.ts';
 import type { BloqueClients } from '../../types.ts';
 
 export function registerVirtualTools(
@@ -21,7 +21,7 @@ export function registerVirtualTools(
   server.registerTool(
     'create_virtual_account',
     {
-      description: `Create a virtual account (also called a 'pocket'). This is the account type that holds a balance; cards and polygon accounts link to it via its ledgerId to share that balance. Each one opens its own new ledger account; the returned ledgerId is usable immediately, so you can link other accounts to it in the very next call. The account starts 'creation_in_progress' and can receive funds right away, but cannot send until its status is 'active'. For creating a card, prefer the 'create_card' workflow which handles the pocket automatically. ${APPROVAL_TOOL_NOTE}`,
+      description: `Create a virtual account (also called a 'pocket'). This is the account type that holds a balance; cards and polygon accounts link to it via its ledgerId to share that balance. Each one opens its own new ledger account; the returned ledgerId is usable immediately, so you can link other accounts to it in the very next call. The account starts 'creation_in_progress' and can receive funds right away, but cannot send until its status is 'active'. For creating a card, prefer the 'create_card' workflow which handles the pocket automatically. ${CREATE_KEY_NOTE} ${APPROVAL_TOOL_NOTE}`,
       inputSchema: {
         name: z.string().optional(),
         metadata: z.record(z.string(), z.string()).optional(),

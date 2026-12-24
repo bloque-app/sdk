@@ -16,7 +16,7 @@ import { logAndFormatToolError } from '../../bloque-error-mcp.ts';
 import { resolveMccs } from '../../categories.ts';
 import { humanizeBalance, toRaw } from '../../currency.ts';
 import { mcpDebug } from '../../debug-log.ts';
-import { idempotencyKeyInput } from '../../idempotency.ts';
+import { CREATE_KEY_NOTE, idempotencyKeyInput } from '../../idempotency.ts';
 import type { BloqueClients } from '../../types.ts';
 
 /**
@@ -82,7 +82,7 @@ export function registerCardWorkflows(
   server.registerTool(
     'create_card',
     {
-      description: `Create a card for spending. If accountUrn is provided, the card is attached to that existing account (sharing its balance). If accountUrn is omitted, a new account (pocket + polygon) is created automatically. Optionally restrict to merchant categories using allowedCategories (e.g. 'food', 'transport', 'ads') or allowedMccs (raw MCC codes). Optionally fund the backing account on creation. If funding needs the account owner's passkey approval, the card is still created and fundingApproval carries the approvalUrl and approvalId (see check_approval); if that approval expires or is rejected, repeat only the funding step as fundingApproval.nextStep says, never this whole call. ${APPROVAL_LINK_RULE}`,
+      description: `Create a card for spending. If accountUrn is provided, the card is attached to that existing account (sharing its balance). If accountUrn is omitted, a new account (pocket + polygon) is created automatically. Optionally restrict to merchant categories using allowedCategories (e.g. 'food', 'transport', 'ads') or allowedMccs (raw MCC codes). Optionally fund the backing account on creation. If funding needs the account owner's passkey approval, the card is still created and fundingApproval carries the approvalUrl and approvalId (see check_approval); if that approval expires or is rejected, repeat only the funding step as fundingApproval.nextStep says, never this whole call. ${CREATE_KEY_NOTE} ${APPROVAL_LINK_RULE}`,
       inputSchema: {
         name: z.string().optional().default('Card'),
         accountUrn: z.string().optional(),
@@ -232,10 +232,13 @@ export function registerCardWorkflows(
           if (normalizedWebsites.length > 0) {
             metadata.allowed_websites = normalizedWebsites;
           }
-          await clients.accounts.card.updateMetadata({
-            urn: card.urn,
-            metadata,
-          });
+          await operations.once(
+            idempotencyKey,
+            'settings',
+            () =>
+              clients.accounts.card.updateMetadata({ urn: card.urn, metadata }),
+            load,
+          );
         }
 
         let funding: ApprovalOutcome<TransferResult> | undefined;
@@ -263,6 +266,7 @@ export function registerCardWorkflows(
                     },
                     { idempotencyKey: `${idempotencyKey}:fund`, approval },
                   ),
+                `Card ${card.urn} was already created: do not repeat create_card. Only if the transfer is not there, fund that card with fund_card (cardUrn "${card.urn}") and a new idempotencyKey.`,
               ),
             {
               repeatWith: repeatStepWith(
@@ -311,7 +315,7 @@ export function registerCardWorkflows(
   server.registerTool(
     'create_disposable_card',
     {
-      description: `Create a one-time disposable card with an exact funded amount. Creates an isolated account + card, funds it with the exact amount, so the card can never be charged more. Perfect for untrusted online purchases. Call disable_card after use. If funding needs the account owner's passkey approval, the card is still created (unfunded) and fundingApproval carries the approvalUrl and approvalId (see check_approval); if that approval expires or is rejected, repeat only the funding step as fundingApproval.nextStep says, never this whole call. ${APPROVAL_LINK_RULE}`,
+      description: `Create a one-time disposable card with an exact funded amount. Creates an isolated account + card, funds it with the exact amount, so the card can never be charged more. Perfect for untrusted online purchases. Call disable_card after use. If funding needs the account owner's passkey approval, the card is still created (unfunded) and fundingApproval carries the approvalUrl and approvalId (see check_approval); if that approval expires or is rejected, repeat only the funding step as fundingApproval.nextStep says, never this whole call. ${CREATE_KEY_NOTE} ${APPROVAL_LINK_RULE}`,
       inputSchema: {
         name: z.string().optional().default('Disposable Card'),
         sourceUrn: z.string(),
@@ -431,6 +435,7 @@ export function registerCardWorkflows(
                   },
                   { idempotencyKey: `${idempotencyKey}:fund`, approval },
                 ),
+              `Disposable card ${card.urn} was already created: do not repeat create_disposable_card. Only if the transfer is not there, fund that card with fund_card (cardUrn "${card.urn}") and a new idempotencyKey.`,
             ),
           {
             repeatWith: repeatStepWith(
@@ -464,10 +469,13 @@ export function registerCardWorkflows(
           if (normalizedWebsites.length > 0) {
             metadata.allowed_websites = normalizedWebsites;
           }
-          await clients.accounts.card.updateMetadata({
-            urn: card.urn,
-            metadata,
-          });
+          await operations.once(
+            idempotencyKey,
+            'settings',
+            () =>
+              clients.accounts.card.updateMetadata({ urn: card.urn, metadata }),
+            load,
+          );
         }
 
         const result = {

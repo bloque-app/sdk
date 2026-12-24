@@ -14,7 +14,7 @@ import {
 } from '../../approvals.ts';
 import { resolveMccs } from '../../categories.ts';
 import { toRaw } from '../../currency.ts';
-import { idempotencyKeyInput } from '../../idempotency.ts';
+import { CREATE_KEY_NOTE, idempotencyKeyInput } from '../../idempotency.ts';
 import type { BloqueClients } from '../../types.ts';
 
 export function registerSpendingRulesWorkflows(
@@ -93,7 +93,7 @@ export function registerSpendingRulesWorkflows(
   server.registerTool(
     'add_spending_category',
     {
-      description: `Add a new spending category to a card's smart routing. Creates a new account for the category and wires it into the routing rules. If the card doesn't have smart routing yet, it is automatically enabled. If funding needs the account owner's passkey approval, the category account is still created and fundingApproval carries the approvalUrl and approvalId (see check_approval); if that approval expires or is rejected, repeat only the funding step as fundingApproval.nextStep says, never this whole call. ${APPROVAL_LINK_RULE}`,
+      description: `Add a new spending category to a card's smart routing. Creates a new account for the category and wires it into the routing rules. If the card doesn't have smart routing yet, it is automatically enabled. If funding needs the account owner's passkey approval, the category account is still created and fundingApproval carries the approvalUrl and approvalId (see check_approval); if that approval expires or is rejected, repeat only the funding step as fundingApproval.nextStep says, never this whole call. ${CREATE_KEY_NOTE} ${APPROVAL_LINK_RULE}`,
       inputSchema: {
         cardUrn: z.string(),
         categoryName: z.string(),
@@ -149,32 +149,44 @@ export function registerSpendingRulesWorkflows(
         load,
       );
 
-      const card: any = await clients.accounts.get(cardUrn);
-      const existing = card.metadata ?? {};
-      const newMccs = resolveMccs(categories, mccs);
-      const existingWhitelist: string[] = existing.mcc_whitelist ?? [];
-      const existingPriority: Record<string, unknown> =
-        existing.priority_mcc ?? {};
+      // Set once: a repeat keeps what was changed on the card since.
+      const updatedCard = await operations.once(
+        idempotencyKey,
+        'settings',
+        async () => {
+          const card: any = await clients.accounts.get(cardUrn);
+          const existing = card.metadata ?? {};
+          const newMccs = resolveMccs(categories, mccs);
+          const existingWhitelist: string[] = existing.mcc_whitelist ?? [];
+          const existingPriority: Record<string, unknown> =
+            existing.priority_mcc ?? {};
 
-      const mergedWhitelist = [...new Set([...existingWhitelist, ...newMccs])];
-      const mergedPriority: Record<string, unknown> = { ...existingPriority };
-      for (const mcc of newMccs) {
-        mergedPriority[mcc] = { asset: 'DUSD/6', account_urn: pocket.urn };
-      }
+          const mergedWhitelist = [
+            ...new Set([...existingWhitelist, ...newMccs]),
+          ];
+          const mergedPriority: Record<string, unknown> = {
+            ...existingPriority,
+          };
+          for (const mcc of newMccs) {
+            mergedPriority[mcc] = { asset: 'DUSD/6', account_urn: pocket.urn };
+          }
 
-      const mergedMetadata = {
-        ...existing,
-        spending_control: 'smart',
-        preferred_asset: 'DUSD/6',
-        default_asset: 'DUSD/6',
-        mcc_whitelist: mergedWhitelist,
-        priority_mcc: mergedPriority,
-      };
+          const mergedMetadata = {
+            ...existing,
+            spending_control: 'smart',
+            preferred_asset: 'DUSD/6',
+            default_asset: 'DUSD/6',
+            mcc_whitelist: mergedWhitelist,
+            priority_mcc: mergedPriority,
+          };
 
-      const updatedCard = await clients.accounts.card.updateMetadata({
-        urn: cardUrn,
-        metadata: mergedMetadata,
-      });
+          return clients.accounts.card.updateMetadata({
+            urn: cardUrn,
+            metadata: mergedMetadata,
+          });
+        },
+        load,
+      );
 
       let funding: ApprovalOutcome<TransferResult> | undefined;
       if (fundFromUrn && fundAmount) {
@@ -201,6 +213,7 @@ export function registerSpendingRulesWorkflows(
                   },
                   { idempotencyKey: `${idempotencyKey}:fund`, approval },
                 ),
+              `The "${categoryName}" account ${pocket.urn} was already created and wired into card ${cardUrn}: do not repeat add_spending_category. Only if the transfer is not there, send it with transfer (destinationUrn "${pocket.urn}") and a new idempotencyKey.`,
             ),
           {
             repeatWith: repeatStepWith(

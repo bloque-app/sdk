@@ -122,25 +122,27 @@ export function registerSwapTools(
         extra,
         `PSE order: ${amountSrc ?? amountDst} into ${depositUrn}`,
         (approval) =>
-          clients.swap.pse.create(
-            {
-              rateSig: saved?.rateSig ?? rateSig,
-              toMedium,
-              webhookUrl,
-              amountSrc,
-              amountDst,
-              depositInformation: { urn: depositUrn },
-              args: {
-                bankCode,
-                userType,
-                customerEmail,
-                userLegalIdType,
-                userLegalId,
-                customerData: { fullName, phoneNumber: phoneNumber ?? '' },
-                redirectUrl,
+          operations.send('order', idempotencyKey, null, () =>
+            clients.swap.pse.create(
+              {
+                rateSig: saved?.rateSig ?? rateSig,
+                toMedium,
+                webhookUrl,
+                amountSrc,
+                amountDst,
+                depositInformation: { urn: depositUrn },
+                args: {
+                  bankCode,
+                  userType,
+                  customerEmail,
+                  userLegalIdType,
+                  userLegalId,
+                  customerData: { fullName, phoneNumber: phoneNumber ?? '' },
+                  redirectUrl,
+                },
               },
-            },
-            { idempotencyKey, approval },
+              { idempotencyKey, approval },
+            ),
           ),
       );
       return approvalToolResult(outcome);
@@ -209,23 +211,25 @@ export function registerSwapTools(
         extra,
         `Bank transfer order: ${amountSrc ?? amountDst} from ${sourceAccountUrn} to ${toMedium} account ${bankAccountNumber}`,
         (approval) =>
-          clients.swap.bankTransfer.create(
-            {
-              rateSig: saved?.rateSig ?? rateSig,
-              toMedium: toMedium as SupportedBank,
-              webhookUrl,
-              amountSrc,
-              amountDst,
-              depositInformation: {
-                bankAccountType,
-                bankAccountNumber,
-                bankAccountHolderName,
-                bankAccountHolderIdentificationType,
-                bankAccountHolderIdentificationValue,
+          operations.send('order', idempotencyKey, null, () =>
+            clients.swap.bankTransfer.create(
+              {
+                rateSig: saved?.rateSig ?? rateSig,
+                toMedium: toMedium as SupportedBank,
+                webhookUrl,
+                amountSrc,
+                amountDst,
+                depositInformation: {
+                  bankAccountType,
+                  bankAccountNumber,
+                  bankAccountHolderName,
+                  bankAccountHolderIdentificationType,
+                  bankAccountHolderIdentificationValue,
+                },
+                args: { sourceAccountUrn },
               },
-              args: { sourceAccountUrn },
-            },
-            { idempotencyKey, approval },
+              { idempotencyKey, approval },
+            ),
           ),
       );
       return approvalToolResult(outcome);
@@ -290,22 +294,24 @@ export function registerSwapTools(
         extra,
         `BRE-B payout: ${amountSrc ?? amountDst} from ${sourceAccountUrn} to key ${keyValue}`,
         (approval) =>
-          clients.swap.breb.create(
-            {
-              rateSig: saved?.rateSig ?? rateSig,
-              amountSrc,
-              amountDst,
-              type,
-              webhookUrl,
-              nodeId,
-              metadata,
-              depositInformation: {
-                resolutionId: saved?.resolutionId ?? resolutionId,
-                destinationKey: { keyValue, ...(keyType && { keyType }) },
+          operations.send('order', idempotencyKey, null, () =>
+            clients.swap.breb.create(
+              {
+                rateSig: saved?.rateSig ?? rateSig,
+                amountSrc,
+                amountDst,
+                type,
+                webhookUrl,
+                nodeId,
+                metadata,
+                depositInformation: {
+                  resolutionId: saved?.resolutionId ?? resolutionId,
+                  destinationKey: { keyValue, ...(keyType && { keyType }) },
+                },
+                args: { sourceAccountUrn },
               },
-              args: { sourceAccountUrn },
-            },
-            { idempotencyKey, approval },
+              { idempotencyKey, approval },
+            ),
           ),
       );
       return approvalToolResult(outcome);

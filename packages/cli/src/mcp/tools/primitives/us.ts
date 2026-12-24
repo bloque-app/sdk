@@ -5,7 +5,7 @@ import {
   operationStore,
 } from '../../../session/operations.ts';
 import { humanizeBalance } from '../../currency.ts';
-import { idempotencyKeyInput } from '../../idempotency.ts';
+import { CREATE_KEY_NOTE, idempotencyKeyInput } from '../../idempotency.ts';
 import type { BloqueClients } from '../../types.ts';
 
 export function registerUsTools(
@@ -31,8 +31,7 @@ export function registerUsTools(
   server.registerTool(
     'create_us_account',
     {
-      description:
-        'Create a US bank account (routing + account number). Requires the user to have accepted TOS first. Returns account and routing numbers for ACH transfers.',
+      description: `Create a US bank account (routing + account number). Requires the user to have accepted TOS first. Returns account and routing numbers for ACH transfers. ${CREATE_KEY_NOTE}`,
       inputSchema: {
         type: z.enum(['individual', 'business']),
         firstName: z.string(),

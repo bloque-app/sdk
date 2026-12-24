@@ -295,8 +295,9 @@ describe('operation keys', () => {
     ]);
   });
 
-  it('an order repeated after a restart sends the same key and quote', async () => {
+  it('an order with a lost answer sends the same key and quote again', async () => {
     const calls = backend();
+    failWrites('/api/order');
     await call('topup_via_pse', topup);
     await call('topup_via_pse', topup);
     const orders = writes(calls, '/api/order');
@@ -329,6 +330,7 @@ describe('operation keys', () => {
 
   it('an order given a new quote under an old key sends the first quote', async () => {
     const calls = backend();
+    failWrites('/api/order');
     await call('create_pse_order', pseOrder);
     await call('create_pse_order', { ...pseOrder, rateSig: 'quote-b' });
     expect(writes(calls, '/api/order').map((c) => c.body?.rate_sig)).toEqual([
@@ -685,6 +687,7 @@ describe('what is derived from a key and saved with it', () => {
     '%s keeps the first quote when given a new one',
     async (tool, args) => {
       const calls = backend();
+      failWrites('/api/order');
       const keyed = { ...args, idempotencyKey: 'operation-1' };
       await call(tool, keyed);
       await call(tool, {
@@ -802,5 +805,307 @@ describe('the longest key', () => {
       expect([tool, refused.isError]).toEqual([tool, true]);
     }
     expect(calls).toHaveLength(0);
+  });
+});
+
+const MINUTES = 60_000;
+
+/** One run of `bloque mcp` whose clock the test sets. */
+function clocked() {
+  const clock = { now: 0 };
+  const run = async (name: string, args: Record<string, unknown>) => {
+    const client = await start(new OperationStore(dir, () => clock.now));
+    const result = (await client.callTool({ name, arguments: args })) as {
+      isError?: boolean;
+      content: Array<{ text: string }>;
+    };
+    return { isError: result.isError, text: result.content[0]?.text ?? '' };
+  };
+  return { clock, run };
+}
+
+/** A write to `suffix` answers `status` instead, while `failing.on`. */
+function failWrites(suffix: string, status = 502) {
+  const failing = { on: true, status };
+  const answer = globalThis.fetch;
+  globalThis.fetch = (async (url: string | URL, init?: RequestInit) => {
+    const response = await answer(url, init);
+    const hit =
+      failing.on &&
+      (init?.method ?? 'GET') !== 'GET' &&
+      new URL(String(url)).pathname.endsWith(suffix);
+    return hit ? json(failing.status, { message: 'no' }) : response;
+  }) as typeof fetch;
+  return failing;
+}
+
+const toolCall = (tool: string) => {
+  const found = TOOL_CALLS.find(([name]) => name === tool);
+  return { ...found?.[1], idempotencyKey: 'operation-1' };
+};
+
+const ORDERS: Array<[string]> = [
+  ['create_pse_order'],
+  ['create_bank_transfer_order'],
+  ['create_breb_order'],
+  ['topup_via_pse'],
+  ['cashout_to_bank'],
+  ['send_to_breb_key'],
+];
+
+describe('an order', () => {
+  it.each(ORDERS)(
+    '%s is sent once, and a repeat gets the first result',
+    async (tool) => {
+      const calls = backend();
+      const { clock, run } = clocked();
+      const first = await run(tool, toolCall(tool));
+      expect(first.isError).toBeFalsy();
+      clock.now = 24 * 60 * MINUTES;
+      expect(await run(tool, toolCall(tool))).toEqual(first);
+      expect(writes(calls, '/api/order')).toHaveLength(1);
+    },
+  );
+
+  it.each(ORDERS)(
+    '%s with a lost answer is sent again within the window, and not after',
+    async (tool) => {
+      const calls = backend();
+      failWrites('/api/order');
+      const { clock, run } = clocked();
+      await run(tool, toolCall(tool));
+      clock.now = 49 * MINUTES;
+      await run(tool, toolCall(tool));
+      expect(writes(calls, '/api/order')).toHaveLength(2);
+      clock.now = 51 * MINUTES;
+      const late = await run(tool, toolCall(tool));
+      expect(late.isError).toBe(true);
+      expect(late.text).toContain('Look for it first');
+      expect(writes(calls, '/api/order')).toHaveLength(2);
+    },
+  );
+});
+
+/** Each creation, and the request whose answer gets lost. */
+const CREATIONS: Array<[string, string, string]> = [
+  ['create_raw_card', '/api/mediums/card', 'list_cards'],
+  ['create_virtual_account', '/api/mediums/virtual', 'list_accounts'],
+  ['create_polygon_account', '/api/mediums/polygon', 'list_accounts'],
+  ['create_us_account', '/api/mediums/us-account', 'list_accounts'],
+  ['create_breb_key', '/api/mediums/breb', 'list_accounts'],
+  ['create_card', '/api/mediums/card', 'list_cards'],
+  ['create_disposable_card', '/api/mediums/card', 'list_cards'],
+  ['create_account', '/api/mediums/polygon', 'list_accounts'],
+  ['add_spending_category', '/api/mediums/virtual', 'list_accounts'],
+];
+
+describe('a creation with a lost answer', () => {
+  it.each(CREATIONS)(
+    '%s is sent again within the window, and not after',
+    async (tool, url, list) => {
+      const calls = backend();
+      failWrites(url);
+      const { clock, run } = clocked();
+      await run(tool, toolCall(tool));
+      clock.now = 49 * MINUTES;
+      await run(tool, toolCall(tool));
+      const sent = writes(calls, url).length;
+      expect(sent).toBe(2);
+      clock.now = 51 * MINUTES;
+      const late = await run(tool, toolCall(tool));
+      expect(late.isError).toBe(true);
+      expect(late.text).toContain(list);
+      expect(writes(calls, url)).toHaveLength(sent);
+    },
+  );
+
+  it.each(CREATIONS)(
+    '%s answering 409 to a repeat says to list first',
+    async (tool, url, list) => {
+      backend();
+      const failing = failWrites(url);
+      const { run } = clocked();
+      await run(tool, toolCall(tool));
+      failing.status = 409;
+      const repeat = await run(tool, toolCall(tool));
+      expect(repeat.text).toContain('may exist already');
+      expect(repeat.text).toContain(list);
+    },
+  );
+});
+
+describe('a funding with a lost answer, after the window', () => {
+  it.each([
+    ['create_card', { fundFromUrn: ACC, fundAmount: '5' }, 'fund_card'],
+    ['create_disposable_card', { sourceUrn: ACC, amount: '5' }, 'fund_card'],
+    ['create_account', { fundFromUrn: ACC, fundAmount: '5' }, 'transfer'],
+    [
+      'add_spending_category',
+      {
+        cardUrn: CARD,
+        categoryName: 'food',
+        fundFromUrn: ACC,
+        fundAmount: '5',
+      },
+      'transfer',
+    ],
+  ] as Array<[string, Record<string, unknown>, string]>)(
+    '%s names what it created and how to fund it',
+    async (tool, args, next) => {
+      const calls = backend();
+      failWrites('/transfer');
+      const { clock, run } = clocked();
+      const keyed = { ...args, idempotencyKey: 'operation-1' };
+      await run(tool, keyed);
+      clock.now = 51 * MINUTES;
+      const late = await run(tool, keyed);
+      expect(late.isError).toBe(true);
+      const created =
+        next === 'fund_card'
+          ? 'did:bloque:account:card:new-'
+          : 'did:bloque:account:virtual:new-';
+      expect(late.text).toContain(created);
+      expect(late.text).toContain(next);
+      expect(late.text).toContain(`do not repeat ${tool}`);
+      expect(writes(calls, '/transfer')).toHaveLength(1);
+    },
+  );
+});
+
+describe('a step that finished', () => {
+  const patches = (calls: Call[]) => calls.filter((c) => c.method === 'PATCH');
+
+  it.each([
+    ['add_spending_category', { categories: ['food'] }],
+    ['create_card', { allowedCategories: ['food'] }],
+    ['create_disposable_card', { allowedCategories: ['food'] }],
+  ] as Array<[string, Record<string, unknown>]>)(
+    '%s does not set the card again on a repeat',
+    async (tool, extra) => {
+      const calls = backend();
+      const { clock, run } = clocked();
+      const args = { ...toolCall(tool), ...extra };
+      await run(tool, args);
+      expect(patches(calls)).toHaveLength(1);
+      clock.now = 24 * 60 * MINUTES;
+      const again = await run(tool, args);
+      expect(again.isError).toBeFalsy();
+      expect(patches(calls)).toHaveLength(1);
+    },
+  );
+
+  it('a card setting with a lost answer is sent again at any time', async () => {
+    const calls = backend();
+    const failing = { on: true };
+    const answer = globalThis.fetch;
+    globalThis.fetch = (async (url: string | URL, init?: RequestInit) => {
+      const response = await answer(url, init);
+      return failing.on && init?.method === 'PATCH'
+        ? json(502, { message: 'no' })
+        : response;
+    }) as typeof fetch;
+    const { clock, run } = clocked();
+    const args = { ...toolCall('create_card'), allowedCategories: ['food'] };
+    await run('create_card', args);
+    failing.on = false;
+    clock.now = 24 * 60 * MINUTES;
+    const again = await run('create_card', args);
+    expect(again.isError).toBeFalsy();
+    expect(patches(calls)).toHaveLength(2);
+  });
+});
+
+describe('the clock and two processes', () => {
+  const request = { sourceUrn: ACC, destinationUrn: DEST, amount: '1' };
+  const lost = () =>
+    Promise.reject(new BloqueAPIError('gateway', { status: 502 }));
+
+  it('a clock set back counts as a late repeat, beyond a minute', async () => {
+    let now = 60 * MINUTES;
+    const store = () => new OperationStore(dir, () => now);
+    await expect(store().transfer('key-1', request, lost)).rejects.toThrow();
+    now -= MINUTES;
+    await expect(store().transfer('key-1', request, lost)).rejects.toThrow(
+      'gateway',
+    );
+    now -= 1;
+    await expect(store().transfer('key-1', request, lost)).rejects.toThrow(
+      'was not sent again',
+    );
+  });
+
+  it('a refusal does not delete a result another one saved', async () => {
+    const store = () => new OperationStore(dir);
+    let refuse = (_: Error) => {};
+    const first = store().transfer(
+      'key-1',
+      request,
+      () =>
+        new Promise<string>((_, reject) => {
+          refuse = reject;
+        }),
+    );
+    await store().transfer('key-1', request, async () => 'done');
+    refuse(new BloqueAPIError('refused', { status: 400 }));
+    await expect(first).rejects.toThrow('refused');
+    expect(await store().transfer('key-1', request, async () => 'again')).toBe(
+      'done',
+    );
+  });
+});
+
+describe('another login', () => {
+  const as = async (scope: string, name: string) => {
+    const store = new OperationStore(dir);
+    store.scope = scope;
+    const client = await start(store);
+    return (await client.callTool({ name, arguments: toolCall(name) })) as {
+      isError?: boolean;
+      content: Array<{ text: string }>;
+    };
+  };
+
+  it.each([
+    ['create_pse_order'],
+    ['topup_via_pse'],
+    ['create_raw_card'],
+    ['create_card'],
+  ])('%s refuses a key used under another login', async (tool) => {
+    const calls = backend();
+    await as('sandbox:user-1', tool);
+    const sent = calls.filter((c) => c.method !== 'GET').length;
+    const refused = await as('sandbox:user-2', tool);
+    expect(refused.isError).toBe(true);
+    expect(refused.content[0]?.text).toContain('already used');
+    expect(calls.filter((c) => c.method !== 'GET')).toHaveLength(sent);
+  });
+
+  it('is told apart both by the key and by what was sent', async () => {
+    const mine = new OperationStore(dir);
+    mine.scope = 'sandbox:user-1';
+    const theirs = new OperationStore(dir);
+    theirs.scope = 'sandbox:user-2';
+    await mine.claim('key-1', 'tool', {});
+    await expect(theirs.claim('key-1', 'tool', {})).rejects.toThrow(
+      'already used',
+    );
+    await mine.transfer('key-2', {}, async () => 'mine');
+    await expect(
+      theirs.transfer('key-2', {}, async () => 'theirs'),
+    ).rejects.toThrow('already used');
+  });
+});
+
+describe('the description of a keyed tool', () => {
+  it('states how long a lost answer can be retried', async () => {
+    backend();
+    const { tools } = await (await start()).listTools();
+    for (const name of KEYED_TOOLS) {
+      const tool = tools.find((t) => t.name === name);
+      expect([name, tool?.description?.includes('50 minutes')]).toEqual([
+        name,
+        true,
+      ]);
+    }
   });
 });

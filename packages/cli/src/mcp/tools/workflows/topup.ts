@@ -107,39 +107,40 @@ export function registerTopupWorkflows(
       const outcome = await runWithApproval(
         extra,
         `PSE top-up of ${amount} COP into ${accountUrn}`,
-        async (approval) => {
-          const orderResult = await clients.swap.pse.create(
-            {
-              rateSig: rate.sig,
-              toMedium: 'kusama',
-              amountSrc: rawAmount,
-              webhookUrl,
-              depositInformation: { urn: accountUrn },
-              args: {
-                bankCode,
-                userType,
-                customerEmail,
-                userLegalIdType,
-                userLegalId,
-                customerData: { fullName, phoneNumber: phoneNumber ?? '' },
-                redirectUrl,
+        (approval) =>
+          operations.send('order', idempotencyKey, null, async () => {
+            const orderResult = await clients.swap.pse.create(
+              {
+                rateSig: rate.sig,
+                toMedium: 'kusama',
+                amountSrc: rawAmount,
+                webhookUrl,
+                depositInformation: { urn: accountUrn },
+                args: {
+                  bankCode,
+                  userType,
+                  customerEmail,
+                  userLegalIdType,
+                  userLegalId,
+                  customerData: { fullName, phoneNumber: phoneNumber ?? '' },
+                  redirectUrl,
+                },
               },
-            },
-            { idempotencyKey, approval },
-          );
-          const how = orderResult.execution?.result?.how;
-          const checkoutUrl = how && 'url' in how ? how.url : undefined;
-          return {
-            order: {
-              id: orderResult.order.id,
-              fromAmount: orderResult.order.fromAmount,
-              toAmount: orderResult.order.toAmount,
-              status: orderResult.order.status,
-            },
-            checkoutUrl,
-            rate: { ratio: rate.ratio, fee: rate.fee },
-          };
-        },
+              { idempotencyKey, approval },
+            );
+            const how = orderResult.execution?.result?.how;
+            const checkoutUrl = how && 'url' in how ? how.url : undefined;
+            return {
+              order: {
+                id: orderResult.order.id,
+                fromAmount: orderResult.order.fromAmount,
+                toAmount: orderResult.order.toAmount,
+                status: orderResult.order.status,
+              },
+              checkoutUrl,
+              rate: { ratio: rate.ratio, fee: rate.fee },
+            };
+          }),
       );
       const result =
         outcome.status === 'completed'
@@ -238,34 +239,35 @@ export function registerTopupWorkflows(
       const outcome = await runWithApproval(
         extra,
         `Cash out ${amount} ${currency} from ${sourceAccountUrn} to ${bankName} account ${bankAccountNumber}`,
-        async (approval) => {
-          const orderResult = await clients.swap.bankTransfer.create(
-            {
-              rateSig: rate.sig,
-              toMedium: bankName as SupportedBank,
-              amountSrc: rawAmount,
-              webhookUrl,
-              depositInformation: {
-                bankAccountType,
-                bankAccountNumber,
-                bankAccountHolderName,
-                bankAccountHolderIdentificationType: idType,
-                bankAccountHolderIdentificationValue: idNumber,
+        (approval) =>
+          operations.send('order', idempotencyKey, null, async () => {
+            const orderResult = await clients.swap.bankTransfer.create(
+              {
+                rateSig: rate.sig,
+                toMedium: bankName as SupportedBank,
+                amountSrc: rawAmount,
+                webhookUrl,
+                depositInformation: {
+                  bankAccountType,
+                  bankAccountNumber,
+                  bankAccountHolderName,
+                  bankAccountHolderIdentificationType: idType,
+                  bankAccountHolderIdentificationValue: idNumber,
+                },
+                args: { sourceAccountUrn },
               },
-              args: { sourceAccountUrn },
-            },
-            { idempotencyKey, approval },
-          );
-          return {
-            order: {
-              id: orderResult.order.id,
-              fromAmount: orderResult.order.fromAmount,
-              toAmount: orderResult.order.toAmount,
-              status: orderResult.order.status,
-            },
-            rate: { ratio: rate.ratio, fee: rate.fee },
-          };
-        },
+              { idempotencyKey, approval },
+            );
+            return {
+              order: {
+                id: orderResult.order.id,
+                fromAmount: orderResult.order.fromAmount,
+                toAmount: orderResult.order.toAmount,
+                status: orderResult.order.status,
+              },
+              rate: { ratio: rate.ratio, fee: rate.fee },
+            };
+          }),
       );
       const result =
         outcome.status === 'completed'
@@ -382,32 +384,36 @@ export function registerTopupWorkflows(
       const outcome = await runWithApproval(
         extra,
         `BRE-B payout of ${amount} ${sourceCurrency} from ${sourceAccountUrn} to key ${key}`,
-        async (approval) => {
-          const orderResult = await clients.swap.breb.create(
-            {
-              rateSig: rate.sig,
-              amountSrc: rawAmount,
-              webhookUrl,
-              depositInformation: {
-                resolutionId,
-                destinationKey: { keyValue: key, ...(keyType && { keyType }) },
+        (approval) =>
+          operations.send('order', idempotencyKey, null, async () => {
+            const orderResult = await clients.swap.breb.create(
+              {
+                rateSig: rate.sig,
+                amountSrc: rawAmount,
+                webhookUrl,
+                depositInformation: {
+                  resolutionId,
+                  destinationKey: {
+                    keyValue: key,
+                    ...(keyType && { keyType }),
+                  },
+                },
+                args: { sourceAccountUrn },
               },
-              args: { sourceAccountUrn },
-            },
-            { idempotencyKey, approval },
-          );
-          return {
-            resolution: resolutionView,
-            order: {
-              id: orderResult.order.id,
-              fromAmount: orderResult.order.fromAmount,
-              toAmount: orderResult.order.toAmount,
-              status: orderResult.order.status,
-            },
-            execution: orderResult.execution,
-            rate: { ratio: rate.ratio, fee: rate.fee },
-          };
-        },
+              { idempotencyKey, approval },
+            );
+            return {
+              resolution: resolutionView,
+              order: {
+                id: orderResult.order.id,
+                fromAmount: orderResult.order.fromAmount,
+                toAmount: orderResult.order.toAmount,
+                status: orderResult.order.status,
+              },
+              execution: orderResult.execution,
+              rate: { ratio: rate.ratio, fee: rate.fee },
+            };
+          }),
       );
       const result =
         outcome.status === 'completed'

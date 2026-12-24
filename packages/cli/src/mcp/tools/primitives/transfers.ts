@@ -11,7 +11,11 @@ import {
   runWithApproval,
 } from '../../approvals.ts';
 import { toHuman, toRaw } from '../../currency.ts';
-import { fundingKeyInput, idempotencyKeyInput } from '../../idempotency.ts';
+import {
+  fundingKeyInput,
+  idempotencyKeyInput,
+  TRANSFER_KEY_NOTE,
+} from '../../idempotency.ts';
 import type { BloqueClients } from '../../types.ts';
 
 export function registerTransferTools(
@@ -22,7 +26,7 @@ export function registerTransferTools(
   server.registerTool(
     'transfer',
     {
-      description: `Transfer funds between two accounts. Specify source/destination URN, amount in human-readable format (e.g. '100' for $100), and currency ('USD' or 'COP'). The transfer is queued asynchronously. Returns a queueId to track. ${APPROVAL_TOOL_NOTE}`,
+      description: `Transfer funds between two accounts. Specify source/destination URN, amount in human-readable format (e.g. '100' for $100), and currency ('USD' or 'COP'). The transfer is queued asynchronously. Returns a queueId to track. ${TRANSFER_KEY_NOTE} ${APPROVAL_TOOL_NOTE}`,
       inputSchema: {
         sourceUrn: z.string(),
         destinationUrn: z.string(),
@@ -80,7 +84,7 @@ export function registerTransferTools(
   server.registerTool(
     'batch_transfer',
     {
-      description: `Execute multiple transfers in a single batch. Useful for payroll, distributions. Operations are auto-chunked into groups of 80. ${APPROVAL_TOOL_NOTE}`,
+      description: `Execute multiple transfers in a single batch. Useful for payroll, distributions. Operations are auto-chunked into groups of 80. ${TRANSFER_KEY_NOTE} ${APPROVAL_TOOL_NOTE}`,
       inputSchema: {
         reference: z.string(),
         operations: z.array(

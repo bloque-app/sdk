@@ -17,6 +17,14 @@ export const idempotencyKeyInput = keyInput(/^[A-Za-z0-9._:-]{8,100}$/);
  */
 export const fundingKeyInput = keyInput(/^[A-Za-z0-9._:-]{8,100}(:fund)?$/);
 
+/** Added to the description of the tools that send a transfer. */
+export const TRANSFER_KEY_NOTE =
+  'A retry with the same idempotencyKey returns the first result without sending. If the answer was lost, it is sent again only during the first 50 minutes; after that the tool stops: look for the transfer with list_account_movements before using a new key.';
+
 /** Added to the description of the tools that create an order. */
 export const ORDER_KEY_NOTE =
-  'A retry with the same idempotencyKey uses the quote of the first attempt. If that fails because the quote expired (E_RATE_EXPIRED), no order was created: start again with a new key.';
+  'A retry with the same idempotencyKey returns the first result without sending. If the answer was lost, the order is sent again, with the quote of the first attempt, only during the first 50 minutes; after that the tool stops: look for the order before using a new key. If a retry fails because the quote expired (E_RATE_EXPIRED), no order was created: start again with a new key.';
+
+/** Added to the description of the tools that create something billable. */
+export const CREATE_KEY_NOTE =
+  'A retry with the same idempotencyKey does not create again what was already created. If the answer was lost, it is sent again only during the first 50 minutes; after that, or if a retry is answered with a 409, it may exist already: list your cards, accounts or keys before using a new key.';

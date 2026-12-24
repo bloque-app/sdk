@@ -10,7 +10,7 @@ import {
   runWithApproval,
 } from '../../approvals.ts';
 import { humanizeBalance } from '../../currency.ts';
-import { idempotencyKeyInput } from '../../idempotency.ts';
+import { CREATE_KEY_NOTE, idempotencyKeyInput } from '../../idempotency.ts';
 import type { BloqueClients } from '../../types.ts';
 
 export function registerCardTools(
@@ -21,7 +21,7 @@ export function registerCardTools(
   server.registerTool(
     'create_raw_card',
     {
-      description: `Low-level: create a card linked to an existing ledgerId (take it from a virtual account). Does NOT create the virtual account or polygon account. For most cases, use the high-level 'create_card' workflow instead. ${APPROVAL_TOOL_NOTE}`,
+      description: `Low-level: create a card linked to an existing ledgerId (take it from a virtual account). Does NOT create the virtual account or polygon account. For most cases, use the high-level 'create_card' workflow instead. ${CREATE_KEY_NOTE} ${APPROVAL_TOOL_NOTE}`,
       inputSchema: {
         ledgerId: z.string(),
         name: z.string().optional(),

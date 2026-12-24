@@ -10,7 +10,7 @@ import {
   runWithApproval,
 } from '../../approvals.ts';
 import { humanizeBalance } from '../../currency.ts';
-import { idempotencyKeyInput } from '../../idempotency.ts';
+import { CREATE_KEY_NOTE, idempotencyKeyInput } from '../../idempotency.ts';
 import type { BloqueClients } from '../../types.ts';
 
 export function registerAccountTools(
@@ -24,18 +24,36 @@ export function registerAccountTools(
     params: Parameters<typeof clients.accounts.breb.createKey>[0],
     approval?: string,
   ) {
-    const urn = operations.created(idempotencyKey, 'key');
-    if (urn) {
-      return { data: await clients.accounts.get(urn), error: null };
+    // The SDK returns this failure instead of throwing it.
+    let failure = null as { code: string | null; message: string } | null;
+    try {
+      const data = await operations.once(
+        idempotencyKey,
+        'key',
+        async () => {
+          const result = await clients.accounts.breb.createKey(params, {
+            idempotencyKey,
+            approval,
+          });
+          if (!result.data) {
+            failure = result.error;
+            throw new Error(failure?.message);
+          }
+          return result.data;
+        },
+        (urn) => clients.accounts.get(urn),
+      );
+      return { data, error: null };
+    } catch (err) {
+      if (!failure) throw err;
+      return {
+        data: null,
+        error: {
+          ...failure,
+          message: `${failure.message}. The key may exist already: check with list_accounts before using a new idempotencyKey.`,
+        },
+      };
     }
-    const result = await clients.accounts.breb.createKey(params, {
-      idempotencyKey,
-      approval,
-    });
-    if (result.data) {
-      operations.remember(idempotencyKey, 'key', result.data.urn);
-    }
-    return result;
   }
 
   server.registerTool(
@@ -117,7 +135,7 @@ export function registerAccountTools(
   server.registerTool(
     'create_breb_key',
     {
-      description: `Create a BRE-B key account linked to the authenticated user session. Returns { data, error } where data includes the created BRE-B account URN and key metadata. ${APPROVAL_TOOL_NOTE}`,
+      description: `Create a BRE-B key account linked to the authenticated user session. Returns { data, error } where data includes the created BRE-B account URN and key metadata. ${CREATE_KEY_NOTE} ${APPROVAL_TOOL_NOTE}`,
       inputSchema: {
         keyType: z.enum(['ID', 'PHONE', 'EMAIL', 'ALPHA', 'BCODE']),
         key: z.string(),

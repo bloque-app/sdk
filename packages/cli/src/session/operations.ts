@@ -16,8 +16,6 @@ interface OperationRecord {
   request: string;
   /** What the CLI looked up for this operation and must send again. */
   saved?: unknown;
-  /** Resources already created, by step name. */
-  created?: Record<string, string>;
 }
 
 /** The same JSON whatever the order of the keys. */
@@ -33,19 +31,47 @@ function canonical(value: unknown): string {
   return JSON.stringify(value) ?? 'null';
 }
 
-/** What was sent under a transfer key, and its result once known. */
-interface SentTransfer {
+/** What was sent under a key, and its result once known. */
+interface Sent {
   request: string;
   /** When it was first sent (ms). */
   sentAt: number;
   result?: unknown;
 }
 
-/**
- * How long a transfer whose result is unknown can be sent again. The server
- * recognizes a key for one hour; this stays under it.
- */
+/** How long something whose result is unknown can be sent again. */
 const RESEND_WINDOW_MS = 50 * 60 * 1000;
+/** A clock can be this far behind the time saved and still be trusted. */
+const CLOCK_SKEW_MS = 60 * 1000;
+
+/** What can be sent under a key, and how to check whether it happened. */
+const STEPS = {
+  transfer: {
+    name: 'transfer',
+    look: 'Look for it with list_account_movements',
+  },
+  order: {
+    name: 'order',
+    look: 'Look for it first with list_account_movements',
+  },
+  card: { name: 'card', look: 'List your cards first with list_cards' },
+  account: {
+    name: 'account',
+    look: 'List your accounts first with list_accounts',
+  },
+  polygon: {
+    name: 'Polygon account',
+    look: 'List your accounts first with list_accounts',
+  },
+  key: {
+    name: 'BRE-B key',
+    look: 'List your keys first with list_accounts',
+  },
+  // Sets the same values again, so it has no time limit.
+  settings: undefined,
+};
+
+export type Step = keyof typeof STEPS;
 
 /** The server refused the request, so nothing moved. */
 const refused = (err: unknown): boolean =>
@@ -97,7 +123,7 @@ export class OperationStore {
     );
   }
 
-  private write(file: string, record: OperationRecord | SentTransfer): string {
+  private write(file: string, record: OperationRecord | Sent): string {
     fs.mkdirSync(this.dir, { recursive: true, mode: 0o700 });
     const temp = `${file}.${randomUUID()}.tmp`;
     fs.writeFileSync(temp, JSON.stringify(record), { mode: 0o600 });
@@ -148,75 +174,89 @@ export class OperationStore {
     return record.saved as S;
   }
 
-  /** The URN of what this operation already created at `step`, if any. */
-  created(key: string, step: string): string | undefined {
-    return this.read(key)?.created?.[step];
-  }
-
-  remember(key: string, step: string, urn: string): void {
-    try {
-      const record = this.read(key);
-      if (!record || !urn) return;
-      record.created = { ...record.created, [step]: urn };
-      fs.renameSync(this.write(this.file(key), record), this.file(key));
-    } catch {
-      // It exists already; failing the call now would hide it.
-    }
-  }
-
   /**
-   * Creates a resource once per key and step: a repeat reads the one already
-   * created. The server only remembers a creation for a limited time.
+   * Creates a resource, or applies a setting, once per key and step: a repeat
+   * reads what the first one made. Only its URN is saved.
    */
   async once<T extends { urn: string }>(
     key: string,
-    step: string,
+    step: Step,
     create: () => Promise<T>,
     load: (urn: string) => Promise<unknown>,
   ): Promise<T> {
-    const urn = this.created(key, step);
-    if (urn) return (await load(urn)) as T;
-    const resource = await create();
-    this.remember(key, step, resource?.urn);
-    return resource;
+    let made: T | undefined;
+    const { urn } = await this.send(step, key, null, async () => {
+      made = await create();
+      return { urn: made.urn };
+    });
+    return made ?? ((await load(urn)) as T);
   }
 
   /**
-   * Sends a transfer once per key. A repeat gets the result of the first one.
-   * If that result was lost, it is sent again only while the server still
-   * recognizes the key; later it could move the money a second time.
+   * Sends a transfer once per key.
+   *
+   * @param instead What to do about a transfer that is not there, when it is
+   * not to send it again with a new key.
    */
-  async transfer<T>(
+  transfer<T>(
     key: string,
     request: unknown,
     send: () => Promise<T>,
+    instead?: string,
   ): Promise<T> {
-    const name = `transfer ${key}`;
-    const digest = sha256(canonical({ scope: this.scope, request }));
-    const save = (record: SentTransfer) =>
-      fs.renameSync(this.write(this.file(name), record), this.file(name));
+    return this.send('transfer', key, request, send, instead);
+  }
 
-    const before = this.read<SentTransfer>(name);
+  /**
+   * Sends once per key and step. A repeat gets the result of the first one.
+   * If that result was lost, it is sent again only inside the window.
+   */
+  async send<T>(
+    step: Step,
+    key: string,
+    request: unknown,
+    send: () => Promise<T>,
+    instead = 'Only if it is not there, send it with a new idempotencyKey.',
+  ): Promise<T> {
+    const name = `${step} ${key}`;
+    const digest = sha256(canonical({ scope: this.scope, request }));
+    const save = (record: Sent) =>
+      fs.renameSync(this.write(this.file(name), record), this.file(name));
+    const limit = STEPS[step];
+
+    const before = this.read<Sent>(name);
     if (before && before.request !== digest) {
       throw new Error(
-        'This idempotencyKey was already used for another transfer, so nothing was sent. Use a new key for a new transfer.',
+        'This idempotencyKey was already used for another operation, so nothing was sent. Use a new key for a new operation.',
       );
     }
     if (before?.result !== undefined) return before.result as T;
     const sentAt = before?.sentAt ?? this.now();
-    if (this.now() - sentAt > RESEND_WINDOW_MS) {
+    const age = this.now() - sentAt;
+    if (limit && (age > RESEND_WINDOW_MS || age < -CLOCK_SKEW_MS)) {
       throw new Error(
-        `This transfer was sent at ${new Date(sentAt).toISOString()} and its result is not known, so it was not sent again: that could move the money twice. Look for it with list_account_movements. Only if it is not there, send it with a new idempotencyKey.`,
+        `This ${limit.name} was sent at ${new Date(sentAt).toISOString()} and its result is not known, so it was not sent again. ${limit.look}. ${instead}`,
       );
     }
 
-    const record: SentTransfer = { request: digest, sentAt };
+    const record: Sent = { request: digest, sentAt };
     if (!before) save(record);
     let result: T;
     try {
       result = await send();
     } catch (err) {
-      if (!before && refused(err)) fs.rmSync(this.file(name), { force: true });
+      if (!before && refused(err)) {
+        // Another process may have sent it too, and saved its result.
+        if (this.read<Sent>(name)?.result === undefined) {
+          fs.rmSync(this.file(name), { force: true });
+        }
+      }
+      const conflict = err instanceof BloqueAPIError && err.status === 409;
+      if (before && conflict && limit && step !== 'transfer') {
+        throw new Error(
+          `The repeat was answered with a conflict (409): the ${limit.name} may exist already. ${limit.look}. Do not use a new idempotencyKey unless it is not there.`,
+        );
+      }
       throw err;
     }
     try {

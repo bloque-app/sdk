@@ -11,7 +11,7 @@ import {
   runWithApproval,
 } from '../../approvals.ts';
 import { humanizeBalance, toRaw } from '../../currency.ts';
-import { fundingKeyInput } from '../../idempotency.ts';
+import { fundingKeyInput, TRANSFER_KEY_NOTE } from '../../idempotency.ts';
 import type { BloqueClients } from '../../types.ts';
 
 export function registerFundCardWorkflows(
@@ -22,7 +22,7 @@ export function registerFundCardWorkflows(
   server.registerTool(
     'fund_card',
     {
-      description: `Add funds to a card (tops up its backing account). Provide the card URN and a source — the tool resolves the card's backing account automatically. If multiple cards share the same account, all see the updated balance. ${APPROVAL_TOOL_NOTE}`,
+      description: `Add funds to a card (tops up its backing account). Provide the card URN and a source — the tool resolves the card's backing account automatically. If multiple cards share the same account, all see the updated balance. ${TRANSFER_KEY_NOTE} ${APPROVAL_TOOL_NOTE}`,
       inputSchema: {
         cardUrn: z.string(),
         sourceUrn: z.string(),
