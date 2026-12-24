@@ -280,7 +280,10 @@ export class BrebClient extends BaseClient {
    */
   async createKey(
     params: CreateBrebKeyParams,
-    options?: OperationApprovalOptions,
+    options?: OperationApprovalOptions & {
+      /** Repeat it to retry the same creation. */
+      idempotencyKey?: string;
+    },
   ): Promise<BrebOperationResult<BrebKeyAccount>> {
     try {
       const holderUrn = this.httpClient.urn;

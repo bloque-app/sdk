@@ -1,18 +1,23 @@
-import { randomUUID } from 'node:crypto';
 import type { SupportedAsset } from '@bloque/sdk';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod/v4';
+import {
+  type OperationStore,
+  operationStore,
+} from '../../../session/operations.ts';
 import {
   APPROVAL_TOOL_NOTE,
   approvalToolResult,
   runWithApproval,
 } from '../../approvals.ts';
 import { humanizeBalance, toRaw } from '../../currency.ts';
+import { idempotencyKeyInput } from '../../idempotency.ts';
 import type { BloqueClients } from '../../types.ts';
 
 export function registerFundCardWorkflows(
   server: McpServer,
   clients: BloqueClients,
+  operations: OperationStore = operationStore,
 ) {
   server.registerTool(
     'fund_card',
@@ -23,9 +28,10 @@ export function registerFundCardWorkflows(
         sourceUrn: z.string(),
         amount: z.string(),
         currency: z.string().optional().default('USD'),
+        idempotencyKey: idempotencyKeyInput,
       },
     },
-    async ({ cardUrn, sourceUrn, amount, currency }, extra) => {
+    async ({ cardUrn, sourceUrn, amount, currency, idempotencyKey }, extra) => {
       const cardAccount = await clients.accounts.get(cardUrn);
       const { ledgerId } = cardAccount;
       const { accounts: virtualAccounts } = await clients.accounts.list({
@@ -51,7 +57,12 @@ export function registerFundCardWorkflows(
       }
 
       const { amount: rawAmount, asset } = toRaw(amount, currency);
-      const idempotencyKey = randomUUID();
+      await operations.claim(idempotencyKey, 'fund_card', {
+        cardUrn,
+        sourceUrn,
+        amount: rawAmount,
+        asset,
+      });
       const outcome = await runWithApproval(
         extra,
         `Fund card ${cardUrn} with ${amount} ${currency} from ${sourceUrn}`,

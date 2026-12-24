@@ -3,6 +3,7 @@ import { createServer } from 'node:http';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import { operationStore } from '../session/operations.ts';
 import type { PersistedSession } from '../session/types.ts';
 import { registerApprovalTools } from './approvals.ts';
 import { mcpDebug } from './debug-log.ts';
@@ -31,6 +32,7 @@ export function createBloqueServer(
 ): McpServer {
   mcpDebug('createBloqueServer: registering tools');
   const server = new McpServer({ name: 'bloque', version: '0.0.1' });
+  operationStore.scope = session ? `${session.mode}:${session.urn}` : '';
 
   registerAccountTools(server, clients);
   registerVirtualTools(server, clients);

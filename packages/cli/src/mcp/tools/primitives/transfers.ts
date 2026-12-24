@@ -1,18 +1,23 @@
-import { randomUUID } from 'node:crypto';
 import type { SupportedAsset } from '@bloque/sdk';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod/v4';
+import {
+  type OperationStore,
+  operationStore,
+} from '../../../session/operations.ts';
 import {
   APPROVAL_TOOL_NOTE,
   approvalToolResult,
   runWithApproval,
 } from '../../approvals.ts';
 import { toHuman, toRaw } from '../../currency.ts';
+import { idempotencyKeyInput } from '../../idempotency.ts';
 import type { BloqueClients } from '../../types.ts';
 
 export function registerTransferTools(
   server: McpServer,
   clients: BloqueClients,
+  operations: OperationStore = operationStore,
 ) {
   server.registerTool(
     'transfer',
@@ -24,15 +29,21 @@ export function registerTransferTools(
         amount: z.string(),
         currency: z.string().default('USD'),
         metadata: z.record(z.string(), z.unknown()).optional(),
+        idempotencyKey: idempotencyKeyInput,
       },
     },
     async (
-      { sourceUrn, destinationUrn, amount, currency, metadata },
+      { sourceUrn, destinationUrn, amount, currency, metadata, idempotencyKey },
       extra,
     ) => {
       const { amount: rawAmount, asset } = toRaw(amount, currency);
-      // Same key on the first call and on the approved repeat.
-      const idempotencyKey = randomUUID();
+      await operations.claim(idempotencyKey, 'transfer', {
+        sourceUrn,
+        destinationUrn,
+        amount: rawAmount,
+        asset,
+        metadata,
+      });
       const outcome = await runWithApproval(
         extra,
         `Transfer ${amount} ${currency} from ${sourceUrn} to ${destinationUrn}`,
@@ -73,10 +84,14 @@ export function registerTransferTools(
         ),
         metadata: z.record(z.string(), z.unknown()).optional(),
         webhookUrl: z.string().optional(),
+        idempotencyKey: idempotencyKeyInput,
       },
     },
-    async ({ reference, operations, metadata, webhookUrl }, extra) => {
-      const mappedOps = operations.map((op) => {
+    async (
+      { reference, operations: items, metadata, webhookUrl, idempotencyKey },
+      extra,
+    ) => {
+      const mappedOps = items.map((op) => {
         const { amount, asset } = toRaw(op.amount, op.currency);
         return {
           fromUrn: op.fromUrn,
@@ -87,10 +102,15 @@ export function registerTransferTools(
           metadata: op.metadata,
         };
       });
-      const idempotencyKey = randomUUID();
+      await operations.claim(idempotencyKey, 'batch_transfer', {
+        reference,
+        operations: mappedOps,
+        metadata,
+        webhookUrl,
+      });
       const outcome = await runWithApproval(
         extra,
-        `Batch transfer "${reference}" (${operations.length} operations)`,
+        `Batch transfer "${reference}" (${items.length} operations)`,
         (approval) =>
           clients.accounts.batchTransfer(
             { reference, operations: mappedOps, metadata, webhookUrl },

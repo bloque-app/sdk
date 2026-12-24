@@ -1,8 +1,11 @@
-import { randomUUID } from 'node:crypto';
 import type { SupportedAsset, TransferResult } from '@bloque/sdk';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod/v4';
 import type { ApprovalOutcome } from '../../../approvals/approval-gate.ts';
+import {
+  type OperationStore,
+  operationStore,
+} from '../../../session/operations.ts';
 import {
   APPROVAL_LINK_RULE,
   repeatStepWith,
@@ -11,11 +14,13 @@ import {
 } from '../../approvals.ts';
 import { resolveMccs } from '../../categories.ts';
 import { toRaw } from '../../currency.ts';
+import { idempotencyKeyInput } from '../../idempotency.ts';
 import type { BloqueClients } from '../../types.ts';
 
 export function registerSpendingRulesWorkflows(
   server: McpServer,
   clients: BloqueClients,
+  operations: OperationStore = operationStore,
 ) {
   server.registerTool(
     'configure_spending_rules',
@@ -97,6 +102,7 @@ export function registerSpendingRulesWorkflows(
         fundFromUrn: z.string().optional(),
         fundAmount: z.string().optional(),
         currency: z.string().optional().default('USD'),
+        idempotencyKey: idempotencyKeyInput,
       },
     },
     async (
@@ -108,16 +114,40 @@ export function registerSpendingRulesWorkflows(
         fundFromUrn,
         fundAmount,
         currency,
+        idempotencyKey,
       },
       extra,
     ) => {
-      const pocket = await clients.accounts.virtual.create({
-        name: categoryName,
+      await operations.claim(idempotencyKey, 'add_spending_category', {
+        cardUrn,
+        categoryName,
+        categories,
+        mccs,
+        fundFromUrn,
+        fundAmount,
+        currency,
       });
-      const polygon = await clients.accounts.polygon.create({
-        ledgerId: pocket.ledgerId,
-        name: categoryName,
-      });
+      const load = (urn: string) => clients.accounts.get(urn);
+      const pocket = await operations.once(
+        idempotencyKey,
+        'account',
+        () =>
+          clients.accounts.virtual.create(
+            { name: categoryName },
+            { idempotencyKey: `${idempotencyKey}:account` },
+          ),
+        load,
+      );
+      const polygon = await operations.once(
+        idempotencyKey,
+        'polygon',
+        () =>
+          clients.accounts.polygon.create(
+            { ledgerId: pocket.ledgerId, name: categoryName },
+            { idempotencyKey: `${idempotencyKey}:polygon` },
+          ),
+        load,
+      );
 
       const card: any = await clients.accounts.get(cardUrn);
       const existing = card.metadata ?? {};
@@ -149,7 +179,6 @@ export function registerSpendingRulesWorkflows(
       let funding: ApprovalOutcome<TransferResult> | undefined;
       if (fundFromUrn && fundAmount) {
         const { amount: rawAmount, asset } = toRaw(fundAmount, currency);
-        const idempotencyKey = randomUUID();
         funding = await runWithApproval(
           extra,
           `Fund "${categoryName}" account ${pocket.urn} with ${fundAmount} ${currency} from ${fundFromUrn}`,
@@ -161,7 +190,7 @@ export function registerSpendingRulesWorkflows(
                 amount: rawAmount,
                 asset: asset as SupportedAsset,
               },
-              { idempotencyKey, approval },
+              { idempotencyKey: `${idempotencyKey}:fund`, approval },
             ),
           {
             repeatWith: repeatStepWith(
@@ -171,6 +200,7 @@ export function registerSpendingRulesWorkflows(
                 destinationUrn: pocket.urn,
                 amount: fundAmount,
                 currency,
+                idempotencyKey: `${idempotencyKey}:fund`,
               },
               `The "${categoryName}" account ${pocket.urn} was already created and wired into card ${cardUrn}`,
             ),

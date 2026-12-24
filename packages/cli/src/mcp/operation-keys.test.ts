@@ -1,0 +1,660 @@
+/**
+ * Every tool that writes money or creates something billable takes a key from
+ * the caller, and repeating the call with it does not send a second operation.
+ * Real SDK clients over a mocked `fetch`; a "restart" is a new server, new
+ * clients and a new store reading the same folder.
+ */
+import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import {
+  type Call,
+  json,
+  testClients,
+  transferOk,
+} from '../approvals/test-support.ts';
+import { OperationStore } from '../session/operations.ts';
+import { registerAccountTools } from './tools/primitives/accounts.ts';
+import { registerCardTools } from './tools/primitives/card.ts';
+import { registerPolygonTools } from './tools/primitives/polygon.ts';
+import { registerSwapTools } from './tools/primitives/swap.ts';
+import { registerTransferTools } from './tools/primitives/transfers.ts';
+import { registerUsTools } from './tools/primitives/us.ts';
+import { registerVirtualTools } from './tools/primitives/virtual.ts';
+import { registerAccountWorkflows } from './tools/workflows/account.ts';
+import { registerCardWorkflows } from './tools/workflows/card.ts';
+import { registerFundCardWorkflows } from './tools/workflows/fund-card.ts';
+import { registerSpendingRulesWorkflows } from './tools/workflows/spending-rules.ts';
+import { registerTopupWorkflows } from './tools/workflows/topup.ts';
+
+const originalFetch = globalThis.fetch;
+let dir: string;
+
+beforeEach(() => {
+  dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bloque-ops-'));
+});
+
+afterEach(() => {
+  globalThis.fetch = originalFetch;
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+const ACC = 'did:bloque:account:virtual:acc-1';
+const DEST = 'did:bloque:account:virtual:acc-2';
+const CARD = 'did:bloque:account:card:usr-1:crd-1';
+
+/** A backend that answers by route and hands out a new quote every time. */
+function backend(): Call[] {
+  const calls: Call[] = [];
+  let quotes = 0;
+  let cards = 0;
+  globalThis.fetch = (async (url: string | URL, init?: RequestInit) => {
+    const { pathname, search } = new URL(String(url));
+    if (pathname === '/api/identities/me') {
+      return json(200, { urn: 'did:bloque:test:holder', origin: 'o' });
+    }
+    const method = init?.method ?? 'GET';
+    calls.push({
+      method,
+      url: pathname + search,
+      body: init?.body ? JSON.parse(String(init.body)) : undefined,
+      headers: new Headers(init?.headers),
+    });
+    if (pathname.endsWith('/transfer')) return transferOk();
+    if (pathname.includes('rate')) {
+      quotes++;
+      return json(200, {
+        rates: [
+          {
+            sig: `quote-${quotes}`,
+            swap_sig: 's',
+            maker: 'm',
+            edge: ['COP/2', 'DUSD/6'],
+            fee: { at: 0, value: 0, formula: '', components: [] },
+            at: '0',
+            until: '0',
+            from_medium: [],
+            to_medium: [],
+            rate: [1, 1],
+            ratio: 1,
+            from_limits: ['0', '1'],
+            to_limits: ['0', '1'],
+            created_at: '',
+            updated_at: '',
+          },
+        ],
+      });
+    }
+    if (pathname.endsWith('/resolve-key')) {
+      return json(200, {
+        result: {
+          resolution: {
+            resolution_id: `res-${calls.length}`,
+            owner: {},
+            participant: {},
+            account: {},
+          },
+          id: `res-${calls.length}`,
+          resolution_id: `res-${calls.length}`,
+          owner: {},
+          participant: {},
+          account: {},
+        },
+      });
+    }
+    if (pathname === '/api/order') {
+      return json(200, {
+        result: { order: { id: 'ord-1', status: 'pending' } },
+        req_id: 'r',
+      });
+    }
+    const account = (urn: string) => ({
+      urn,
+      medium: urn.split(':')[3],
+      id: 'id',
+      status: 'active',
+      owner_urn: 'did:bloque:test:holder',
+      ledger_account_id: 'ledger-1',
+      details: { key: { key_type: 'BCODE', key_value: '001' } },
+      metadata: {},
+      created_at: '',
+      updated_at: '',
+    });
+    if (pathname === '/api/accounts') {
+      const urn = new URLSearchParams(search).get('urn');
+      return json(200, {
+        accounts: [
+          urn ? account(urn) : { ...account(ACC), medium: 'virtual', urn: ACC },
+        ],
+      });
+    }
+    if (pathname.startsWith('/api/accounts/')) {
+      const urn = decodeURIComponent(pathname.split('/')[3] ?? '');
+      return json(200, {
+        result: { account: account(urn) },
+        account: account(urn),
+        balance: {},
+      });
+    }
+    if (pathname.startsWith('/api/mediums/')) {
+      const medium = pathname.split('/')[3];
+      return json(200, {
+        result: {
+          account: account(`did:bloque:account:${medium}:new-${++cards}`),
+        },
+        req_id: 'r',
+      });
+    }
+    if (pathname.includes('kyc') || pathname.includes('compliance')) {
+      return json(200, { status: 'approved' });
+    }
+    return json(404, { message: `no route ${pathname}` });
+  }) as typeof fetch;
+  return calls;
+}
+
+/** One run of `bloque mcp`: nothing is shared with another but the folder. */
+async function start(store = new OperationStore(dir)) {
+  const clients = await testClients();
+  const server = new McpServer({ name: 'bloque-test', version: '0.0.0' });
+  registerTransferTools(server, clients, store);
+  registerSwapTools(server, clients, store);
+  registerTopupWorkflows(server, clients, store);
+  registerFundCardWorkflows(server, clients, store);
+  registerCardWorkflows(server, clients, store);
+  registerAccountWorkflows(server, clients, store);
+  registerSpendingRulesWorkflows(server, clients, store);
+  registerAccountTools(server, clients, store);
+  registerCardTools(server, clients, store);
+  registerPolygonTools(server, clients, store);
+  registerVirtualTools(server, clients, store);
+  registerUsTools(server, clients, store);
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  await server.connect(b);
+  const client = new Client({ name: 'test-client', version: '0.0.0' });
+  await client.connect(a);
+  return client;
+}
+
+async function call(name: string, args: Record<string, unknown>) {
+  const client = await start();
+  const result = (await client.callTool({ name, arguments: args })) as {
+    isError?: boolean;
+    content: Array<{ text: string }>;
+  };
+  return { isError: result.isError, text: result.content[0]?.text ?? '' };
+}
+
+const writes = (calls: Call[], suffix: string) =>
+  calls.filter((c) => c.method !== 'GET' && c.url.endsWith(suffix));
+const keys = (calls: Call[], suffix: string) =>
+  writes(calls, suffix).map((c) => c.headers.get('Idempotency-Key'));
+
+const transfer = {
+  sourceUrn: ACC,
+  destinationUrn: DEST,
+  amount: '1',
+  idempotencyKey: 'transfer-key-1',
+};
+const topup = {
+  accountUrn: ACC,
+  amount: '50000',
+  bankCode: '1007',
+  userType: 0,
+  customerEmail: 'owner@example.com',
+  userLegalIdType: 'CC',
+  userLegalId: '123',
+  fullName: 'Account Owner',
+  redirectUrl: 'https://example.com/back',
+  idempotencyKey: 'order-key-1',
+};
+const pseOrder = {
+  ...topup,
+  accountUrn: undefined,
+  amount: undefined,
+  rateSig: 'quote-a',
+  toMedium: 'kusama',
+  amountSrc: '5000000',
+  depositUrn: ACC,
+};
+
+/** Every tool that moves money or creates something billable. */
+const KEYED_TOOLS = [
+  'transfer',
+  'batch_transfer',
+  'fund_card',
+  'create_pse_order',
+  'create_bank_transfer_order',
+  'create_breb_order',
+  'topup_via_pse',
+  'cashout_to_bank',
+  'send_to_breb_key',
+  'create_card',
+  'create_disposable_card',
+  'create_account',
+  'create_raw_card',
+  'create_virtual_account',
+  'create_polygon_account',
+  'create_us_account',
+  'create_breb_key',
+  'add_spending_category',
+];
+
+describe('operation keys', () => {
+  it('are a required input of every tool that writes money or an account', async () => {
+    backend();
+    const { tools } = await (await start()).listTools();
+    for (const name of KEYED_TOOLS) {
+      const tool = tools.find((t) => t.name === name);
+      expect([name, tool?.inputSchema.required]).toEqual([
+        name,
+        expect.arrayContaining(['idempotencyKey']),
+      ]);
+      const field = tool?.inputSchema.properties?.idempotencyKey as {
+        description?: string;
+      };
+      expect(field.description).toContain('retry');
+      expect(field.description).toContain('new operation');
+    }
+  });
+
+  it('a transfer repeated after a restart sends the same key', async () => {
+    const calls = backend();
+    await call('transfer', transfer);
+    await call('transfer', transfer);
+    expect(keys(calls, '/transfer')).toEqual([
+      'transfer-key-1',
+      'transfer-key-1',
+    ]);
+    const [first, second] = writes(calls, '/transfer');
+    expect(second?.body).toEqual(first?.body);
+  });
+
+  it('the same key with another amount or destination sends nothing', async () => {
+    const calls = backend();
+    await call('transfer', transfer);
+    for (const change of [{ amount: '2' }, { destinationUrn: CARD }]) {
+      const refused = await call('transfer', { ...transfer, ...change });
+      expect(refused.isError).toBe(true);
+      expect(refused.text).toContain('already used');
+    }
+    expect(writes(calls, '/transfer')).toHaveLength(1);
+  });
+
+  it('two keys send two operations', async () => {
+    const calls = backend();
+    await call('transfer', transfer);
+    await call('transfer', { ...transfer, idempotencyKey: 'transfer-key-2' });
+    expect(keys(calls, '/transfer')).toEqual([
+      'transfer-key-1',
+      'transfer-key-2',
+    ]);
+  });
+
+  it('an order repeated after a restart sends the same key and quote', async () => {
+    const calls = backend();
+    await call('topup_via_pse', topup);
+    await call('topup_via_pse', topup);
+    const orders = writes(calls, '/api/order');
+    expect(keys(calls, '/api/order')).toEqual(['order-key-1', 'order-key-1']);
+    expect(orders.map((c) => c.body?.rate_sig)).toEqual(['quote-1', 'quote-1']);
+    expect(orders[1]?.body).toEqual(orders[0]?.body);
+  });
+
+  it('the same order key with another amount or account sends nothing', async () => {
+    const calls = backend();
+    await call('topup_via_pse', topup);
+    const sent = calls.length;
+    for (const change of [{ amount: '60000' }, { accountUrn: DEST }]) {
+      const refused = await call('topup_via_pse', { ...topup, ...change });
+      expect(refused.isError).toBe(true);
+      expect(refused.text).toContain('already used');
+    }
+    expect(calls).toHaveLength(sent);
+  });
+
+  it('two order keys send two orders, each with its own quote', async () => {
+    const calls = backend();
+    await call('topup_via_pse', topup);
+    await call('topup_via_pse', { ...topup, idempotencyKey: 'order-key-2' });
+    expect(writes(calls, '/api/order').map((c) => c.body?.rate_sig)).toEqual([
+      'quote-1',
+      'quote-2',
+    ]);
+  });
+
+  it('an order given a new quote under an old key sends the first quote', async () => {
+    const calls = backend();
+    await call('create_pse_order', pseOrder);
+    await call('create_pse_order', { ...pseOrder, rateSig: 'quote-b' });
+    expect(writes(calls, '/api/order').map((c) => c.body?.rate_sig)).toEqual([
+      'quote-a',
+      'quote-a',
+    ]);
+    const refused = await call('create_pse_order', {
+      ...pseOrder,
+      amountSrc: '1',
+    });
+    expect(refused.isError).toBe(true);
+    expect(writes(calls, '/api/order')).toHaveLength(2);
+  });
+
+  it('a key used by one tool is refused by another', async () => {
+    const calls = backend();
+    await call('transfer', { ...transfer, idempotencyKey: 'order-key-1' });
+    const refused = await call('topup_via_pse', topup);
+    expect(refused.isError).toBe(true);
+    expect(writes(calls, '/api/order')).toHaveLength(0);
+  });
+
+  it('a key used under another login is refused', async () => {
+    const calls = backend();
+    const mine = new OperationStore(dir);
+    mine.scope = 'sandbox:user-1';
+    await (await start(mine)).callTool({
+      name: 'transfer',
+      arguments: transfer,
+    });
+    const theirs = new OperationStore(dir);
+    theirs.scope = 'sandbox:user-2';
+    const refused = await (await start(theirs)).callTool({
+      name: 'transfer',
+      arguments: transfer,
+    });
+    expect(refused.isError).toBe(true);
+    expect(writes(calls, '/transfer')).toHaveLength(1);
+  });
+
+  it('sends nothing when the key cannot be saved', async () => {
+    const calls = backend();
+    const file = path.join(dir, 'not-a-folder');
+    fs.writeFileSync(file, '');
+    const client = await start(new OperationStore(file));
+    for (const [name, args] of [
+      ['transfer', transfer],
+      ['topup_via_pse', topup],
+    ] as const) {
+      const result = await client.callTool({ name, arguments: args });
+      expect(result.isError).toBe(true);
+    }
+    expect(calls.filter((c) => c.method !== 'GET')).toEqual(
+      calls.filter((c) => c.url.includes('rate')),
+    );
+    expect(writes(calls, '/api/order')).toHaveLength(0);
+    expect(writes(calls, '/transfer')).toHaveLength(0);
+  });
+
+  it('sends nothing when what was saved cannot be read', async () => {
+    const calls = backend();
+    await call('transfer', transfer);
+    const folder = path.join(dir, 'operations');
+    for (const name of fs.readdirSync(folder)) {
+      fs.writeFileSync(path.join(folder, name), '{');
+    }
+    const refused = await call('transfer', transfer);
+    expect(refused.isError).toBe(true);
+    expect(writes(calls, '/transfer')).toHaveLength(1);
+  });
+
+  it('keeps the folder and its files private to the user', async () => {
+    backend();
+    await call('transfer', transfer);
+    const folder = path.join(dir, 'operations');
+    expect(fs.statSync(folder).mode & 0o777).toBe(0o700);
+    const [name] = fs.readdirSync(folder);
+    expect(fs.statSync(path.join(folder, name as string)).mode & 0o777).toBe(
+      0o600,
+    );
+  });
+
+  it('derives one key per step, and does not create a card twice', async () => {
+    const calls = backend();
+    const args = {
+      sourceUrn: ACC,
+      amount: '5',
+      idempotencyKey: 'card-key-1',
+    };
+    await call('create_disposable_card', args);
+    await call('create_disposable_card', args);
+    expect(keys(calls, '/api/mediums/virtual')).toEqual(['card-key-1:account']);
+    expect(keys(calls, '/api/mediums/polygon')).toEqual(['card-key-1:polygon']);
+    expect(keys(calls, '/api/mediums/card')).toEqual(['card-key-1:card']);
+    expect(keys(calls, '/transfer')).toEqual([
+      'card-key-1:fund',
+      'card-key-1:fund',
+    ]);
+  });
+});
+
+const bank = {
+  bankAccountType: 'savings',
+  bankAccountNumber: '000123',
+  bankAccountHolderName: 'Account Owner',
+};
+const bankOrder = {
+  ...bank,
+  rateSig: 'quote-a',
+  toMedium: 'bancolombia',
+  amountSrc: '5000000',
+  sourceAccountUrn: ACC,
+  bankAccountHolderIdentificationType: 'CC',
+  bankAccountHolderIdentificationValue: '123',
+};
+const brebOrder = {
+  rateSig: 'quote-a',
+  amountSrc: '5000000',
+  resolutionId: 'res-a',
+  keyValue: '3001234567',
+  sourceAccountUrn: ACC,
+};
+
+/** Each keyed tool, arguments it accepts, and one value that changes. */
+const TOOL_CALLS: Array<
+  [string, Record<string, unknown>, Record<string, unknown>]
+> = [
+  ['transfer', transfer, { amount: '2' }],
+  [
+    'batch_transfer',
+    {
+      reference: 'payroll',
+      operations: [
+        { fromUrn: ACC, toUrn: DEST, reference: 'op-1', amount: '1' },
+      ],
+    },
+    { reference: 'payroll-2' },
+  ],
+  [
+    'fund_card',
+    { cardUrn: CARD, sourceUrn: ACC, amount: '5' },
+    { amount: '6' },
+  ],
+  ['create_pse_order', pseOrder, { amountSrc: '1' }],
+  ['create_bank_transfer_order', bankOrder, { bankAccountNumber: '999' }],
+  ['create_breb_order', brebOrder, { keyValue: '3009999999' }],
+  ['topup_via_pse', topup, { amount: '60000' }],
+  [
+    'cashout_to_bank',
+    {
+      ...bank,
+      sourceAccountUrn: ACC,
+      amount: '10',
+      bankName: 'bancolombia',
+      idType: 'CC',
+      idNumber: '123',
+    },
+    { bankAccountNumber: '999' },
+  ],
+  [
+    'send_to_breb_key',
+    { sourceAccountUrn: ACC, amount: '10', key: '3001234567' },
+    { key: '3009999999' },
+  ],
+  ['create_card', { name: 'a' }, { name: 'b' }],
+  ['create_disposable_card', { sourceUrn: ACC, amount: '5' }, { amount: '6' }],
+  ['create_account', { name: 'a' }, { name: 'b' }],
+  ['create_raw_card', { ledgerId: 'ledger-1' }, { ledgerId: 'ledger-2' }],
+  ['create_virtual_account', { name: 'a' }, { name: 'b' }],
+  [
+    'create_polygon_account',
+    { ledgerId: 'ledger-1' },
+    { ledgerId: 'ledger-2' },
+  ],
+  [
+    'create_us_account',
+    {
+      type: 'individual',
+      firstName: 'A',
+      lastName: 'B',
+      email: 'a@example.com',
+      phone: '+10000000000',
+      address: {
+        streetLine1: '1',
+        city: 'c',
+        state: 's',
+        postalCode: '1',
+        country: 'US',
+      },
+      birthDate: '2000-01-01',
+      taxIdentificationNumber: '1',
+      govIdCountry: 'US',
+      govIdImageFront: 'x',
+      signedAgreementId: 'y',
+    },
+    { lastName: 'C' },
+  ],
+  ['create_breb_key', { keyType: 'BCODE', key: '001' }, { key: '002' }],
+  [
+    'add_spending_category',
+    { cardUrn: CARD, categoryName: 'food' },
+    { categoryName: 'ads' },
+  ],
+];
+
+describe('every keyed tool', () => {
+  it('is in the table below', () => {
+    expect(TOOL_CALLS.map(([tool]) => tool).sort()).toEqual(
+      [...KEYED_TOOLS].sort(),
+    );
+  });
+
+  it.each(TOOL_CALLS)(
+    '%s repeats the same writes, and refuses the key for anything else',
+    async (tool, args, change) => {
+      const calls = backend();
+      const keyed = { ...args, idempotencyKey: 'operation-1' };
+      await call(tool, keyed);
+      // PATCHes set a card's metadata: repeating one changes nothing.
+      const sent = () =>
+        calls
+          .filter(
+            (c) =>
+              (c.method === 'POST' || c.method === 'PUT') &&
+              !/rate|resolve/.test(c.url),
+          )
+          .map((c) => ({
+            url: c.url,
+            body: c.body,
+            key: c.headers.get('Idempotency-Key'),
+          }));
+      const first = sent();
+      expect(first.length).toBeGreaterThan(0);
+      expect(first.every((w) => w.key?.startsWith('operation-1'))).toBe(true);
+
+      // A repeat sends nothing that was not sent before.
+      await call(tool, keyed);
+      for (const write of sent().slice(first.length)) {
+        expect(first).toContainEqual(write);
+      }
+
+      const before = calls.length;
+      const refused = await call(tool, { ...keyed, ...change });
+      expect(refused.isError).toBe(true);
+      expect(refused.text).toContain('already used');
+      expect(calls.slice(before).filter((c) => c.method !== 'GET')).toEqual([]);
+    },
+  );
+
+  it('two calls at once with one key send one quote', async () => {
+    const calls = backend();
+    const client = await start();
+    await Promise.all(
+      [1, 2].map(() =>
+        client.callTool({ name: 'topup_via_pse', arguments: topup }),
+      ),
+    );
+    const sigs = writes(calls, '/api/order').map((c) => c.body?.rate_sig);
+    expect(sigs).toHaveLength(2);
+    expect(new Set(sigs).size).toBe(1);
+  });
+});
+
+describe('what is derived from a key and saved with it', () => {
+  it.each([
+    ['create_pse_order', pseOrder],
+    ['create_bank_transfer_order', bankOrder],
+    ['create_breb_order', brebOrder],
+  ] as Array<[string, Record<string, unknown>]>)(
+    '%s keeps the first quote when given a new one',
+    async (tool, args) => {
+      const calls = backend();
+      const keyed = { ...args, idempotencyKey: 'operation-1' };
+      await call(tool, keyed);
+      await call(tool, {
+        ...keyed,
+        rateSig: 'quote-b',
+        ...(args.resolutionId ? { resolutionId: 'res-b' } : {}),
+      });
+      const [first, second] = writes(calls, '/api/order');
+      expect(second?.body).toEqual(first?.body);
+    },
+  );
+
+  it('the same key and values under another tool are refused', async () => {
+    const calls = backend();
+    const args = { ledgerId: 'ledger-1', idempotencyKey: 'operation-1' };
+    await call('create_raw_card', args);
+    const before = calls.length;
+    const refused = await call('create_polygon_account', args);
+    expect(refused.isError).toBe(true);
+    expect(refused.text).toContain('already used');
+    expect(calls).toHaveLength(before);
+  });
+
+  it('a resource already created is read back, not created again', async () => {
+    const calls = backend();
+    const args = {
+      keyType: 'BCODE',
+      key: '001',
+      idempotencyKey: 'operation-1',
+    };
+    await call('create_breb_key', args);
+    await call('create_breb_key', args);
+    expect(writes(calls, '/api/mediums/breb')).toHaveLength(1);
+  });
+
+  it.each([
+    ['create_card', { fundFromUrn: ACC, fundAmount: '5' }],
+    ['create_disposable_card', { sourceUrn: ACC, amount: '5' }],
+    ['create_account', { fundFromUrn: ACC, fundAmount: '5' }],
+    [
+      'add_spending_category',
+      {
+        cardUrn: CARD,
+        categoryName: 'food',
+        fundFromUrn: ACC,
+        fundAmount: '5',
+      },
+    ],
+  ] as Array<[string, Record<string, unknown>]>)(
+    '%s funds with the key <key>:fund',
+    async (tool, args) => {
+      const calls = backend();
+      await call(tool, { ...args, idempotencyKey: 'operation-1' });
+      expect(keys(calls, '/transfer')).toEqual(['operation-1:fund']);
+    },
+  );
+});

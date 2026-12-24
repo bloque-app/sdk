@@ -4,6 +4,9 @@
  * approval at their funding step only.
  */
 import { describe, expect, it } from 'bun:test';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import {
   BloqueApprovalInvalidError,
   BloqueApprovalRequiredError,
@@ -13,6 +16,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { APPROVAL_URL } from '../approvals/test-support.ts';
+import { OperationStore } from '../session/operations.ts';
 import { APPROVAL_LINK_RULE, registerApprovalTools } from './approvals.ts';
 import { registerSwapTools } from './tools/primitives/swap.ts';
 import { registerTransferTools } from './tools/primitives/transfers.ts';
@@ -115,13 +119,16 @@ function stubClients(handlers: Record<string, Handler> = {}) {
 
 async function connect(clients: BloqueClients) {
   const server = new McpServer({ name: 'bloque-test', version: '0.0.0' });
-  registerTransferTools(server, clients);
-  registerSwapTools(server, clients);
-  registerTopupWorkflows(server, clients);
-  registerFundCardWorkflows(server, clients);
-  registerCardWorkflows(server, clients);
-  registerAccountWorkflows(server, clients);
-  registerSpendingRulesWorkflows(server, clients);
+  const store = new OperationStore(
+    fs.mkdtempSync(path.join(os.tmpdir(), 'bloque-ops-')),
+  );
+  registerTransferTools(server, clients, store);
+  registerSwapTools(server, clients, store);
+  registerTopupWorkflows(server, clients, store);
+  registerFundCardWorkflows(server, clients, store);
+  registerCardWorkflows(server, clients, store);
+  registerAccountWorkflows(server, clients, store);
+  registerSpendingRulesWorkflows(server, clients, store);
   registerApprovalTools(server);
   const [clientTransport, serverTransport] =
     InMemoryTransport.createLinkedPair();
@@ -265,7 +272,10 @@ describe('every money-moving tool', () => {
       const client = await connect(clients);
 
       const first = parse(
-        await client.callTool({ name: tool, arguments: args }),
+        await client.callTool({
+          name: tool,
+          arguments: { ...args, idempotencyKey: 'operation-1' },
+        }),
       );
       const pending = funding ? first.fundingApproval : first;
       expect(pending.status).toBe('approval_required');
@@ -322,7 +332,11 @@ describe('workflows that fund what they create', () => {
     const created = parse(
       await client.callTool({
         name: 'create_account',
-        arguments: { fundFromUrn: ACC, fundAmount: '5' },
+        arguments: {
+          fundFromUrn: ACC,
+          fundAmount: '5',
+          idempotencyKey: 'operation-1',
+        },
       }),
     );
     expect(created.account.urn).toBe(POCKET);
@@ -342,6 +356,7 @@ describe('workflows that fund what they create', () => {
     expect(rejected.nextStep).toContain(`destinationUrn "${POCKET}"`);
     expect(rejected.nextStep).toContain(`sourceUrn "${ACC}"`);
     expect(rejected.nextStep).toContain('do not repeat that call');
+    expect(rejected.nextStep).toContain('idempotencyKey "operation-1:fund"');
     expect(rejected.nextStep).not.toContain('Repeat the original operation');
     expect(gatedCalls).toHaveLength(2);
   });
@@ -359,7 +374,12 @@ describe('fund_card', () => {
 
     const result = await client.callTool({
       name: 'fund_card',
-      arguments: { cardUrn: CARD, sourceUrn: ACC, amount: '5' },
+      arguments: {
+        cardUrn: CARD,
+        sourceUrn: ACC,
+        amount: '5',
+        idempotencyKey: 'operation-1',
+      },
     });
 
     expect(result.isError).toBeFalsy();

@@ -1,8 +1,11 @@
-import { randomUUID } from 'node:crypto';
 import type { SupportedAsset, TransferResult } from '@bloque/sdk';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod/v4';
 import type { ApprovalOutcome } from '../../../approvals/approval-gate.ts';
+import {
+  type OperationStore,
+  operationStore,
+} from '../../../session/operations.ts';
 import {
   APPROVAL_LINK_RULE,
   repeatStepWith,
@@ -13,6 +16,7 @@ import { logAndFormatToolError } from '../../bloque-error-mcp.ts';
 import { resolveMccs } from '../../categories.ts';
 import { humanizeBalance, toRaw } from '../../currency.ts';
 import { mcpDebug } from '../../debug-log.ts';
+import { idempotencyKeyInput } from '../../idempotency.ts';
 import type { BloqueClients } from '../../types.ts';
 
 /**
@@ -73,6 +77,7 @@ async function pollUntilActive(
 export function registerCardWorkflows(
   server: McpServer,
   clients: BloqueClients,
+  operations: OperationStore = operationStore,
 ) {
   server.registerTool(
     'create_card',
@@ -93,6 +98,7 @@ export function registerCardWorkflows(
         fundAmount: z.string().optional(),
         currency: z.string().optional().default('USD'),
         webhookUrl: z.string().optional(),
+        idempotencyKey: idempotencyKeyInput,
       },
     },
     async (
@@ -106,6 +112,7 @@ export function registerCardWorkflows(
         fundAmount,
         currency,
         webhookUrl,
+        idempotencyKey,
       },
       extra,
     ) => {
@@ -137,6 +144,19 @@ export function registerCardWorkflows(
           };
         }
 
+        await operations.claim(idempotencyKey, 'create_card', {
+          name,
+          accountUrn,
+          allowedCategories,
+          allowedMccs,
+          websites,
+          fundFromUrn,
+          fundAmount,
+          currency,
+          webhookUrl,
+        });
+        const load = (urn: string) => clients.accounts.get(urn);
+
         let ledgerId: string;
         let virtualAccount: { urn: string; ledgerId: string };
         let polygon: { urn: string; address: string; network: string };
@@ -155,11 +175,26 @@ export function registerCardWorkflows(
             ? { urn: match.urn, address: match.address, network: match.network }
             : { urn: '', address: '', network: '' };
         } else {
-          const pocket = await clients.accounts.virtual.create({ name });
-          const poly = await clients.accounts.polygon.create({
-            ledgerId: pocket.ledgerId,
-            name,
-          });
+          const pocket = await operations.once(
+            idempotencyKey,
+            'account',
+            () =>
+              clients.accounts.virtual.create(
+                { name },
+                { idempotencyKey: `${idempotencyKey}:account` },
+              ),
+            load,
+          );
+          const poly = await operations.once(
+            idempotencyKey,
+            'polygon',
+            () =>
+              clients.accounts.polygon.create(
+                { ledgerId: pocket.ledgerId, name },
+                { idempotencyKey: `${idempotencyKey}:polygon` },
+              ),
+            load,
+          );
           ledgerId = pocket.ledgerId;
           virtualAccount = { urn: pocket.urn, ledgerId: pocket.ledgerId };
           polygon = {
@@ -169,9 +204,15 @@ export function registerCardWorkflows(
           };
         }
 
-        const card = await clients.accounts.card.create(
-          { ledgerId, name, webhookUrl },
-          { waitLedger: true },
+        const card = await operations.once(
+          idempotencyKey,
+          'card',
+          () =>
+            clients.accounts.card.create(
+              { ledgerId, name, webhookUrl },
+              { waitLedger: true, idempotencyKey: `${idempotencyKey}:card` },
+            ),
+          load,
         );
         await pollUntilActive(clients, card.urn);
 
@@ -200,7 +241,6 @@ export function registerCardWorkflows(
         let funding: ApprovalOutcome<TransferResult> | undefined;
         if (fundFromUrn && fundAmount) {
           const { amount: rawAmount, asset } = toRaw(fundAmount, currency);
-          const idempotencyKey = randomUUID();
           funding = await runWithApproval(
             extra,
             `Fund card ${card.urn} (account ${virtualAccount.urn}) with ${fundAmount} ${currency} from ${fundFromUrn}`,
@@ -212,7 +252,7 @@ export function registerCardWorkflows(
                   amount: rawAmount,
                   asset: asset as SupportedAsset,
                 },
-                { idempotencyKey, approval },
+                { idempotencyKey: `${idempotencyKey}:fund`, approval },
               ),
             {
               repeatWith: repeatStepWith(
@@ -222,6 +262,7 @@ export function registerCardWorkflows(
                   sourceUrn: fundFromUrn,
                   amount: fundAmount,
                   currency,
+                  idempotencyKey: `${idempotencyKey}:fund`,
                 },
                 `Card ${card.urn} was already created`,
               ),
@@ -273,6 +314,7 @@ export function registerCardWorkflows(
           .optional()
           .describe('Domains this card should be used for (e.g. "amazon.com")'),
         webhookUrl: z.string().optional(),
+        idempotencyKey: idempotencyKeyInput,
       },
     },
     async (
@@ -285,6 +327,7 @@ export function registerCardWorkflows(
         allowedMccs,
         websites,
         webhookUrl,
+        idempotencyKey,
       },
       extra,
     ) => {
@@ -312,19 +355,50 @@ export function registerCardWorkflows(
           };
         }
 
-        const pocket = await clients.accounts.virtual.create({ name });
-        const polygon = await clients.accounts.polygon.create({
-          ledgerId: pocket.ledgerId,
+        await operations.claim(idempotencyKey, 'create_disposable_card', {
           name,
+          sourceUrn,
+          amount,
+          currency,
+          allowedCategories,
+          allowedMccs,
+          websites,
+          webhookUrl,
         });
-        const card = await clients.accounts.card.create(
-          { ledgerId: pocket.ledgerId, name, webhookUrl },
-          { waitLedger: true },
+        const load = (urn: string) => clients.accounts.get(urn);
+        const pocket = await operations.once(
+          idempotencyKey,
+          'account',
+          () =>
+            clients.accounts.virtual.create(
+              { name },
+              { idempotencyKey: `${idempotencyKey}:account` },
+            ),
+          load,
+        );
+        const polygon = await operations.once(
+          idempotencyKey,
+          'polygon',
+          () =>
+            clients.accounts.polygon.create(
+              { ledgerId: pocket.ledgerId, name },
+              { idempotencyKey: `${idempotencyKey}:polygon` },
+            ),
+          load,
+        );
+        const card = await operations.once(
+          idempotencyKey,
+          'card',
+          () =>
+            clients.accounts.card.create(
+              { ledgerId: pocket.ledgerId, name, webhookUrl },
+              { waitLedger: true, idempotencyKey: `${idempotencyKey}:card` },
+            ),
+          load,
         );
         await pollUntilActive(clients, card.urn);
 
         const { amount: rawAmount, asset } = toRaw(amount, currency);
-        const idempotencyKey = randomUUID();
         const funding = await runWithApproval(
           extra,
           `Fund disposable card ${card.urn} (account ${pocket.urn}) with ${amount} ${currency} from ${sourceUrn}`,
@@ -336,12 +410,18 @@ export function registerCardWorkflows(
                 amount: rawAmount,
                 asset: asset as SupportedAsset,
               },
-              { idempotencyKey, approval },
+              { idempotencyKey: `${idempotencyKey}:fund`, approval },
             ),
           {
             repeatWith: repeatStepWith(
               'fund_card',
-              { cardUrn: card.urn, sourceUrn, amount, currency },
+              {
+                cardUrn: card.urn,
+                sourceUrn,
+                amount,
+                currency,
+                idempotencyKey: `${idempotencyKey}:fund`,
+              },
               `Disposable card ${card.urn} was already created`,
             ),
           },

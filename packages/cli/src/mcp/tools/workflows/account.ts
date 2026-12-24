@@ -1,8 +1,11 @@
-import { randomUUID } from 'node:crypto';
 import type { SupportedAsset, TransferResult } from '@bloque/sdk';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod/v4';
 import type { ApprovalOutcome } from '../../../approvals/approval-gate.ts';
+import {
+  type OperationStore,
+  operationStore,
+} from '../../../session/operations.ts';
 import {
   APPROVAL_LINK_RULE,
   repeatStepWith,
@@ -10,11 +13,13 @@ import {
   splitOutcome,
 } from '../../approvals.ts';
 import { toRaw } from '../../currency.ts';
+import { idempotencyKeyInput } from '../../idempotency.ts';
 import type { BloqueClients } from '../../types.ts';
 
 export function registerAccountWorkflows(
   server: McpServer,
   clients: BloqueClients,
+  operations: OperationStore = operationStore,
 ) {
   server.registerTool(
     'create_account',
@@ -25,19 +30,44 @@ export function registerAccountWorkflows(
         fundFromUrn: z.string().optional(),
         fundAmount: z.string().optional(),
         currency: z.string().optional().default('USD'),
+        idempotencyKey: idempotencyKeyInput,
       },
     },
-    async ({ name, fundFromUrn, fundAmount, currency }, extra) => {
-      const pocket = await clients.accounts.virtual.create({ name });
-      const polygon = await clients.accounts.polygon.create({
-        ledgerId: pocket.ledgerId,
+    async (
+      { name, fundFromUrn, fundAmount, currency, idempotencyKey },
+      extra,
+    ) => {
+      await operations.claim(idempotencyKey, 'create_account', {
         name,
+        fundFromUrn,
+        fundAmount,
+        currency,
       });
+      const load = (urn: string) => clients.accounts.get(urn);
+      const pocket = await operations.once(
+        idempotencyKey,
+        'account',
+        () =>
+          clients.accounts.virtual.create(
+            { name },
+            { idempotencyKey: `${idempotencyKey}:account` },
+          ),
+        load,
+      );
+      const polygon = await operations.once(
+        idempotencyKey,
+        'polygon',
+        () =>
+          clients.accounts.polygon.create(
+            { ledgerId: pocket.ledgerId, name },
+            { idempotencyKey: `${idempotencyKey}:polygon` },
+          ),
+        load,
+      );
 
       let funding: ApprovalOutcome<TransferResult> | undefined;
       if (fundFromUrn && fundAmount) {
         const { amount: rawAmount, asset } = toRaw(fundAmount, currency);
-        const idempotencyKey = randomUUID();
         funding = await runWithApproval(
           extra,
           `Fund account ${pocket.urn} with ${fundAmount} ${currency} from ${fundFromUrn}`,
@@ -49,7 +79,7 @@ export function registerAccountWorkflows(
                 amount: rawAmount,
                 asset: asset as SupportedAsset,
               },
-              { idempotencyKey, approval },
+              { idempotencyKey: `${idempotencyKey}:fund`, approval },
             ),
           {
             repeatWith: repeatStepWith(
@@ -59,6 +89,7 @@ export function registerAccountWorkflows(
                 destinationUrn: pocket.urn,
                 amount: fundAmount,
                 currency,
+                idempotencyKey: `${idempotencyKey}:fund`,
               },
               `Account ${pocket.urn} was already created`,
             ),

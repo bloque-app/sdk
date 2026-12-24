@@ -1,15 +1,23 @@
-import { randomUUID } from 'node:crypto';
-import { z } from 'zod/v4';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { z } from 'zod/v4';
+import {
+  type OperationStore,
+  operationStore,
+} from '../../../session/operations.ts';
 import {
   APPROVAL_TOOL_NOTE,
   approvalToolResult,
   runWithApproval,
 } from '../../approvals.ts';
-import type { BloqueClients } from '../../types.ts';
 import { humanizeBalance } from '../../currency.ts';
+import { idempotencyKeyInput } from '../../idempotency.ts';
+import type { BloqueClients } from '../../types.ts';
 
-export function registerCardTools(server: McpServer, clients: BloqueClients) {
+export function registerCardTools(
+  server: McpServer,
+  clients: BloqueClients,
+  operations: OperationStore = operationStore,
+) {
   server.registerTool(
     'create_raw_card',
     {
@@ -19,19 +27,30 @@ export function registerCardTools(server: McpServer, clients: BloqueClients) {
         name: z.string().optional(),
         metadata: z.record(z.string(), z.unknown()).optional(),
         webhookUrl: z.string().optional(),
+        idempotencyKey: idempotencyKeyInput,
       },
     },
-    async ({ ledgerId, name, metadata, webhookUrl }, extra) => {
-      // One key per tool call: the approved repeat is the same request.
-      const idempotencyKey = randomUUID();
+    async ({ ledgerId, name, metadata, webhookUrl, idempotencyKey }, extra) => {
+      await operations.claim(idempotencyKey, 'create_raw_card', {
+        ledgerId,
+        name,
+        metadata,
+        webhookUrl,
+      });
       return approvalToolResult(
         await runWithApproval(
           extra,
           `Create a card on ledger ${ledgerId}`,
           (approval) =>
-            clients.accounts.card.create(
-              { ledgerId, name, metadata, webhookUrl },
-              { idempotencyKey, approval },
+            operations.once(
+              idempotencyKey,
+              'card',
+              () =>
+                clients.accounts.card.create(
+                  { ledgerId, name, metadata, webhookUrl },
+                  { idempotencyKey, approval },
+                ),
+              (urn) => clients.accounts.get(urn),
             ),
         ),
       );
@@ -41,7 +60,8 @@ export function registerCardTools(server: McpServer, clients: BloqueClients) {
   server.registerTool(
     'list_cards',
     {
-      description: 'List all cards owned by the user. Returns card URN, last four digits, status, card type, detailsUrl, ledgerId, and balances.',
+      description:
+        'List all cards owned by the user. Returns card URN, last four digits, status, card type, detailsUrl, ledgerId, and balances.',
     },
     async () => {
       const result = await clients.accounts.card.list();
@@ -58,7 +78,8 @@ export function registerCardTools(server: McpServer, clients: BloqueClients) {
   server.registerTool(
     'freeze_card',
     {
-      description: 'Temporarily freeze a card, blocking all transactions. The card can be reactivated later with activate_card.',
+      description:
+        'Temporarily freeze a card, blocking all transactions. The card can be reactivated later with activate_card.',
       inputSchema: { urn: z.string() },
     },
     async ({ urn }) => {
@@ -86,7 +107,8 @@ export function registerCardTools(server: McpServer, clients: BloqueClients) {
   server.registerTool(
     'disable_card',
     {
-      description: 'Permanently disable a card. This is IRREVERSIBLE — the card cannot be reactivated.',
+      description:
+        'Permanently disable a card. This is IRREVERSIBLE — the card cannot be reactivated.',
       inputSchema: { urn: z.string() },
     },
     async ({ urn }) => {
@@ -112,7 +134,10 @@ export function registerCardTools(server: McpServer, clients: BloqueClients) {
           extra,
           `Update the spending metadata of card ${urn}`,
           (approval) =>
-            clients.accounts.card.updateMetadata({ urn, metadata }, { approval }),
+            clients.accounts.card.updateMetadata(
+              { urn, metadata },
+              { approval },
+            ),
         ),
       ),
   );

@@ -5,11 +5,15 @@
  * repeats the same request once with the approval.
  */
 import { describe, expect, it } from 'bun:test';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { BloqueApprovalRequiredError, type BloqueClients } from '@bloque/sdk';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { APPROVAL_URL } from '../approvals/test-support.ts';
+import { OperationStore } from '../session/operations.ts';
 import { APPROVAL_LINK_RULE, registerApprovalTools } from './approvals.ts';
 import { registerAccountTools } from './tools/primitives/accounts.ts';
 import { registerApiKeyTools } from './tools/primitives/api-keys.ts';
@@ -51,7 +55,12 @@ const TOOLS: Array<{
   {
     tool: 'create_breb_key',
     call: 'accounts.breb.createKey',
-    args: { keyType: 'BCODE', key: '0016027228' },
+    args: {
+      keyType: 'BCODE',
+      key: '0016027228',
+      idempotencyKey: 'operation-1',
+    },
+    idempotent: true,
   },
   {
     tool: 'activate_breb_key',
@@ -66,7 +75,7 @@ const TOOLS: Array<{
   {
     tool: 'create_raw_card',
     call: 'accounts.card.create',
-    args: { ledgerId: 'ledger-1' },
+    args: { ledgerId: 'ledger-1', idempotencyKey: 'operation-1' },
     idempotent: true,
   },
   {
@@ -82,13 +91,13 @@ const TOOLS: Array<{
   {
     tool: 'create_polygon_account',
     call: 'accounts.polygon.create',
-    args: { ledgerId: 'ledger-1' },
+    args: { ledgerId: 'ledger-1', idempotencyKey: 'operation-1' },
     idempotent: true,
   },
   {
     tool: 'create_virtual_account',
     call: 'accounts.virtual.create',
-    args: { name: 'pocket' },
+    args: { name: 'pocket', idempotencyKey: 'operation-1' },
     idempotent: true,
   },
   {
@@ -123,10 +132,13 @@ function stubClients() {
 
 async function connect(clients: BloqueClients) {
   const server = new McpServer({ name: 'bloque-test', version: '0.0.0' });
-  registerAccountTools(server, clients);
-  registerCardTools(server, clients);
-  registerPolygonTools(server, clients);
-  registerVirtualTools(server, clients);
+  const store = new OperationStore(
+    fs.mkdtempSync(path.join(os.tmpdir(), 'bloque-ops-')),
+  );
+  registerAccountTools(server, clients, store);
+  registerCardTools(server, clients, store);
+  registerPolygonTools(server, clients, store);
+  registerVirtualTools(server, clients, store);
   registerApiKeyTools(server, clients);
   registerApprovalTools(server);
   const [clientTransport, serverTransport] =

@@ -174,6 +174,20 @@ claude mcp add bloque -- npx -y @bloque/cli mcp
 
 3. Restart your agent.
 
+## Repeating a Call
+
+Every tool that moves money or creates something billable (transfers, swap orders, funding, new cards, accounts and BRE-B keys) requires an `idempotencyKey`: 8 to 128 letters, digits, `.`, `_`, `:` or `-`.
+
+- A **new operation** takes a new value, for example a UUID.
+- A **retry** of the same operation, after an error, a lost answer or a restart, takes the same value and the same inputs.
+- The same value with another amount, asset, destination or tool is refused on your machine and nothing is sent.
+- A retried order uses the quote of the first attempt. If it fails because that quote expired (`E_RATE_EXPIRED`), no order was created: start again with a new value.
+- Tools with several steps derive one key per step (`<key>:account`, `<key>:polygon`, `<key>:card`, `<key>:fund`), and do not create again what they already created.
+
+To do this the CLI keeps one small file per key in `~/.bloque/operations`, readable only by you. If it cannot write it, it sends nothing.
+
+`bloque payout create` is keyed by its `--payout-ref`: one withdrawal per reference.
+
 ## Operation Approvals
 
 Some operations that move money need the account owner to approve them with their passkey before they run: transfers, batch transfers, funding a card or account, and swap orders (PSE top-ups, bank cash-outs, BRE-B payouts). When that happens the tool does not fail. It returns the approval request instead:

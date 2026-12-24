@@ -1,20 +1,59 @@
-import { z } from 'zod/v4';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { z } from 'zod/v4';
+import {
+  type OperationStore,
+  operationStore,
+} from '../../../session/operations.ts';
 import {
   APPROVAL_TOOL_NOTE,
   approvalToolResult,
   runWithApproval,
 } from '../../approvals.ts';
-import type { BloqueClients } from '../../types.ts';
 import { humanizeBalance } from '../../currency.ts';
+import { idempotencyKeyInput } from '../../idempotency.ts';
+import type { BloqueClients } from '../../types.ts';
 
-export function registerAccountTools(server: McpServer, clients: BloqueClients) {
+export function registerAccountTools(
+  server: McpServer,
+  clients: BloqueClients,
+  operations: OperationStore = operationStore,
+) {
+  /** A key already created for this operation is read back, not repeated. */
+  async function createBrebKeyOnce(
+    idempotencyKey: string,
+    params: Parameters<typeof clients.accounts.breb.createKey>[0],
+    approval?: string,
+  ) {
+    const urn = operations.created(idempotencyKey, 'key');
+    if (urn) {
+      return { data: await clients.accounts.get(urn), error: null };
+    }
+    const result = await clients.accounts.breb.createKey(params, {
+      idempotencyKey,
+      approval,
+    });
+    if (result.data) {
+      operations.remember(idempotencyKey, 'key', result.data.urn);
+    }
+    return result;
+  }
+
   server.registerTool(
     'list_accounts',
     {
-      description: 'List all financial accounts (cards, virtual pockets, polygon, US bank, Bancolombia, BRE-B) owned by the authenticated user. Optionally filter by account type. Use this to discover what accounts exist before operating on them. Returns URN, status, medium type, and balances for each account.',
+      description:
+        'List all financial accounts (cards, virtual pockets, polygon, US bank, Bancolombia, BRE-B) owned by the authenticated user. Optionally filter by account type. Use this to discover what accounts exist before operating on them. Returns URN, status, medium type, and balances for each account.',
       inputSchema: {
-        medium: z.enum(['card', 'virtual', 'polygon', 'us-account', 'bancolombia', 'breb']).optional(),
+        medium: z
+          .enum([
+            'card',
+            'virtual',
+            'polygon',
+            'us-account',
+            'bancolombia',
+            'breb',
+          ])
+          .optional(),
       },
     },
     async ({ medium }) => {
@@ -32,7 +71,8 @@ export function registerAccountTools(server: McpServer, clients: BloqueClients) 
   server.registerTool(
     'get_account',
     {
-      description: 'Get full details of a specific account by its URN. Returns medium-specific fields (e.g. lastFour and detailsUrl for cards, address for polygon, routing/account numbers for US). Use when you already have a URN and need its current state.',
+      description:
+        'Get full details of a specific account by its URN. Returns medium-specific fields (e.g. lastFour and detailsUrl for cards, address for polygon, routing/account numbers for US). Use when you already have a URN and need its current state.',
       inputSchema: { urn: z.string() },
     },
     async ({ urn }) => {
@@ -46,7 +86,8 @@ export function registerAccountTools(server: McpServer, clients: BloqueClients) 
   server.registerTool(
     'get_balance',
     {
-      description: 'Get the current balance of a single account by URN. Returns balances in human-readable amounts (USD, COP). Use this to check available funds before a transfer.',
+      description:
+        'Get the current balance of a single account by URN. Returns balances in human-readable amounts (USD, COP). Use this to check available funds before a transfer.',
       inputSchema: { urn: z.string() },
     },
     async ({ urn }) => {
@@ -61,7 +102,8 @@ export function registerAccountTools(server: McpServer, clients: BloqueClients) 
   server.registerTool(
     'get_all_balances',
     {
-      description: 'Get aggregated balances across ALL accounts owned by the user, grouped by currency. Quick way to see total holdings.',
+      description:
+        'Get aggregated balances across ALL accounts owned by the user, grouped by currency. Quick way to see total holdings.',
     },
     async () => {
       const raw = await clients.accounts.balances();
@@ -83,26 +125,26 @@ export function registerAccountTools(server: McpServer, clients: BloqueClients) 
         ledgerId: z.string().optional(),
         webhookUrl: z.string().optional(),
         metadata: z.record(z.string(), z.unknown()).optional(),
+        idempotencyKey: idempotencyKeyInput,
       },
     },
-    async (
-      { keyType, key, displayName, ledgerId, webhookUrl, metadata },
-      extra,
-    ) =>
-      approvalToolResult(
-        await runWithApproval(extra, `Create BRE-B key ${key}`, (approval) =>
-          clients.accounts.breb.createKey(
-            { keyType, key, displayName, ledgerId, webhookUrl, metadata },
-            { approval },
-          ),
+    async ({ idempotencyKey, ...params }, extra) => {
+      await operations.claim(idempotencyKey, 'create_breb_key', params);
+      return approvalToolResult(
+        await runWithApproval(
+          extra,
+          `Create BRE-B key ${params.key}`,
+          (approval) => createBrebKeyOnce(idempotencyKey, params, approval),
         ),
-      ),
+      );
+    },
   );
 
   server.registerTool(
     'resolve_breb_key',
     {
-      description: 'Resolve a BRE-B key (phone/email/id/alias/barcode) to obtain recipient routing details and a resolutionId for payouts.',
+      description:
+        'Resolve a BRE-B key (phone/email/id/alias/barcode) to obtain recipient routing details and a resolutionId for payouts.',
       inputSchema: {
         keyType: z
           .enum(['ID', 'PHONE', 'MOBILE', 'EMAIL', 'ALPHA', 'BCODE'])
@@ -124,7 +166,8 @@ export function registerAccountTools(server: McpServer, clients: BloqueClients) 
   server.registerTool(
     'decode_breb_qr',
     {
-      description: 'Decode a BRE-B QR payload and return parsed data (amount, key, merchant, resolutionId, and embedded resolution when available).',
+      description:
+        'Decode a BRE-B QR payload and return parsed data (amount, key, merchant, resolutionId, and embedded resolution when available).',
       inputSchema: {
         qrCodeData: z.string(),
       },
@@ -140,7 +183,8 @@ export function registerAccountTools(server: McpServer, clients: BloqueClients) 
   server.registerTool(
     'suspend_breb_key',
     {
-      description: 'Suspend (freeze) a previously created BRE-B key account by account URN.',
+      description:
+        'Suspend (freeze) a previously created BRE-B key account by account URN.',
       inputSchema: { accountUrn: z.string() },
     },
     async ({ accountUrn }) => {
