@@ -132,8 +132,8 @@ export interface RutentPort {
   quote(request: RutentQuoteRequest): Promise<RutentQuote[]>;
   /**
    * Places the order for a quote. A repeat on the same quote returns the
-   * same order: rutent starts an order at most once. RouteClient calls
-   * `placed()` first, so a retry after a lost answer reads the first order
+   * same order: rutent starts an order at most once. Call `placed()`
+   * first, so a retry after a lost answer reads the first order
    * back instead of placing another. It answers with the quote the order was
    * placed on.
    */
@@ -151,8 +151,7 @@ export interface RutentPort {
   /**
    * The order already placed for this placement, if any: one under the
    * placement's key, or one opened for any of `quoteIds` that rutent has
-   * accepted (or later delivered, or stuck). RouteClient asks this before it
-   * places, so a lost answer or a duplicate call never places a second order.
+   * accepted (or later delivered, or stuck). Ask this before placing, so a lost answer or a duplicate call never places a second order.
    */
   placed(options: {
     idempotencyKey: string;
