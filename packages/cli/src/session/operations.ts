@@ -54,37 +54,37 @@ const STEPS = {
   transfer: {
     name: 'transfer',
     look: 'Look for it with list_account_movements',
-    then: NEW_KEY,
+    next: NEW_KEY,
   },
   order: {
     name: 'order',
     look: 'This order may exist: check with list_orders (an unpaid order does not show in the account movements)',
-    then: "Ask the account's owner before creating another one, and never pay two checkout links. For a payout, also check the pending balance with get_balance.",
+    next: "Ask the account's owner before creating another one, and never pay two checkout links. For a payout, also check the pending balance with get_balance.",
   },
   card: {
     name: 'card',
     look: 'List your cards first with list_cards',
-    then: NEW_KEY,
+    next: NEW_KEY,
   },
   account: {
     name: 'account',
     look: 'List your accounts first with list_accounts',
-    then: NEW_KEY,
+    next: NEW_KEY,
   },
   polygon: {
     name: 'Polygon account',
     look: 'List your accounts first with list_accounts',
-    then: NEW_KEY,
+    next: NEW_KEY,
   },
   key: {
     name: 'BRE-B key',
     look: 'List your keys first with list_accounts',
-    then: NEW_KEY,
+    next: NEW_KEY,
   },
   settings: {
     name: 'card setting',
     look: 'Check the card with get_account',
-    then: 'If the settings are missing, set them with update_card_metadata.',
+    next: 'If the settings are missing, set them with update_card_metadata.',
   },
 };
 
