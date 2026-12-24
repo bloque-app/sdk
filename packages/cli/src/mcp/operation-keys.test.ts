@@ -13,6 +13,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import {
+  approvalReady,
   approvalRequired,
   type Call,
   json,
@@ -1749,6 +1750,9 @@ describe('a card that is not active', () => {
     expect(JSON.parse(again.text).notFunded).toContain(
       'list_account_movements',
     );
+    expect(handFunding(again.text, 'fund_card').idempotencyKey).toBe(
+      'operation-1:fund',
+    );
     expect(sends(calls)).toBe(1);
   });
 
@@ -1915,6 +1919,145 @@ describe('after a failed card step', () => {
         expect(text).not.toContain('create_raw_card');
       }
       expect(first.text).toContain('list_cards');
+    },
+  );
+});
+
+/** What the \`notFunded\` answer says to call to fund by hand. */
+const handFunding = (text: string, tool: 'fund_card' | 'transfer') =>
+  advised(JSON.stringify({ message: JSON.parse(text).notFunded }), tool);
+
+describe('a card that was not funded for its status', () => {
+  it.each([
+    ...FUNDED_CARDS.map(
+      ([tool, args]) => [tool, args, 'fund_card' as const] as const,
+    ),
+    [
+      'create_card',
+      { accountUrn: POCKET_2, fundFromUrn: ACC, fundAmount: '5' },
+      'transfer' as const,
+    ] as const,
+  ])(
+    '%s, funded by hand as it says and repeated a day later, sends once',
+    async (tool, args, by) => {
+      const { calls, card } = cardBackend();
+      if (by === 'transfer') card.pockets = [POCKET_1, POCKET_2];
+      card.status = ['frozen'];
+      const { clock, run } = clocked();
+      const keyed = { ...args, idempotencyKey: 'operation-1' };
+      const first = await run(tool, keyed);
+      const how = handFunding(first.text, by);
+      expect(how.idempotencyKey).toBe('operation-1:fund');
+      expect(sends(calls)).toBe(0);
+      card.status = ['active'];
+      const hand = await run(by, { ...how, sourceUrn: ACC, amount: '5' });
+      expect(hand.isError).toBeFalsy();
+      clock.now = 24 * 60 * MINUTES;
+      const again = await run(tool, keyed);
+      expect(JSON.parse(again.text).funded).toBe(true);
+      expect(sends(calls)).toBe(1);
+    },
+  );
+
+  /** A funding that asks for approval, then a repeat on a frozen card. */
+  async function frozenWhileAsking(
+    tool: string,
+    args: Record<string, unknown>,
+    expiresInMs: number,
+    lostFirst = false,
+    approved?: 'and lost',
+  ) {
+    const { calls, card } = cardBackend();
+    const answer = globalThis.fetch;
+    let asked = false;
+    globalThis.fetch = (async (url: string | URL, init?: RequestInit) => {
+      const response = await answer(url, init);
+      const route = String(url);
+      if (route.includes('operation-approvals')) return approvalReady();
+      if (!route.endsWith('/transfer')) return response;
+      if (asked) {
+        if (approved) throw new TypeError('connection lost');
+        return response;
+      }
+      if (lostFirst) {
+        lostFirst = false;
+        throw new TypeError('connection lost');
+      }
+      asked = true;
+      return approvalRequired(expiresInMs);
+    }) as typeof fetch;
+    // One process: the same store across both calls.
+    const client = await start();
+    const keyed = { ...args, idempotencyKey: 'operation-1' };
+    const run = async () => {
+      const result = (await client.callTool({
+        name: tool,
+        arguments: keyed,
+      })) as { content: Array<{ text: string }> };
+      return JSON.parse(result.content[0]?.text ?? '');
+    };
+    // With a lost reply first, the approval is asked for by the repeat.
+    if (lostFirst) await run().catch(() => {});
+    const first = await run();
+    card.status = ['frozen'];
+    if (approved) {
+      await client.callTool({
+        name: 'check_approval',
+        arguments: { approvalId: first.fundingApproval.approvalId },
+      });
+    }
+    return { calls, first, again: await run() };
+  }
+
+  it.each(FUNDED_CARDS)(
+    '%s says an open approval can still send the money',
+    async (tool, args) => {
+      const { calls, first, again } = await frozenWhileAsking(
+        tool,
+        args,
+        60_000,
+      );
+      expect(again.notFunded).toContain('still open');
+      expect(again.notFunded).toContain('can still send the money');
+      expect(again.notFunded).not.toContain('not funded');
+      expect(again.notFunded).toContain('operation-1:fund');
+      expect(sends(calls)).toBe(1);
+      // And it can: approving it sends.
+      await call('check_approval', {
+        approvalId: first.fundingApproval.approvalId,
+      });
+      expect(sends(calls)).toBe(2);
+    },
+  );
+
+  it.each(FUNDED_CARDS)(
+    '%s says the approval is open also after a send with no answer',
+    async (tool, args) => {
+      const { again } = await frozenWhileAsking(tool, args, 60_000, true);
+      expect(again.notFunded).toContain('still open');
+    },
+  );
+
+  it.each(FUNDED_CARDS)(
+    '%s no longer says open once the approved send was made',
+    async (tool, args) => {
+      const { again } = await frozenWhileAsking(
+        tool,
+        args,
+        60_000,
+        false,
+        'and lost',
+      );
+      expect(again.notFunded).toContain('is not known');
+      expect(again.notFunded).not.toContain('still open');
+    },
+  );
+
+  it.each(FUNDED_CARDS)(
+    '%s says not funded once the approval has expired',
+    async (tool, args) => {
+      const { again } = await frozenWhileAsking(tool, args, -1);
+      expect(again.notFunded).toContain('was not funded');
     },
   );
 });

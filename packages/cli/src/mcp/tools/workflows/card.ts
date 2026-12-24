@@ -91,11 +91,23 @@ async function waitForCard(
   }
 }
 
-/** Why a card was not funded, when its status is what stopped it. */
-const notFunded = (status: string, sent: 'unknown' | undefined) =>
-  sent
-    ? `The card is ${status}, so the funding was not sent again. Its earlier result is not known: check list_account_movements.`
-    : `The card is ${status}, so it was not funded.`;
+/**
+ * Why a card was not funded, when its status is what stopped it. `how` is the
+ * call that funds it by hand under the key this tool would use.
+ */
+function notFunded(
+  status: string,
+  sent: 'unknown' | 'asking' | undefined,
+  how: string,
+) {
+  if (sent === 'unknown') {
+    return `The card is ${status}, so the funding was not sent again. Its earlier result is not known: check list_account_movements. If it is not there, fund it by hand with ${how}.`;
+  }
+  if (sent === 'asking') {
+    return `The card is ${status}. An approval for its funding is still open, and approving it can still send the money (see check_approval). If it expires, fund it by hand with ${how}.`;
+  }
+  return `The card is ${status}, so it was not funded. To fund it by hand, use ${how}.`;
+}
 
 export function registerCardWorkflows(
   server: McpServer,
@@ -398,7 +410,9 @@ export function registerCardWorkflows(
           funded: !!transferResult,
           transferResult,
           fundingApproval: approval,
-          notFunded: blocked ? notFunded(card.status, sent) : undefined,
+          notFunded: blocked
+            ? notFunded(card.status, sent, fundHow)
+            : undefined,
         };
         mcpDebug('create_card success', {
           cardUrn: card.urn,
@@ -657,7 +671,13 @@ export function registerCardWorkflows(
           funded: !!transferResult,
           transferResult,
           fundingApproval: approval,
-          notFunded: blocked ? notFunded(card.status, sent) : undefined,
+          notFunded: blocked
+            ? notFunded(
+                card.status,
+                sent,
+                `fund_card (cardUrn "${card.urn}", idempotencyKey "${idempotencyKey}:fund")`,
+              )
+            : undefined,
         };
         mcpDebug('create_disposable_card success', {
           cardUrn: card.urn,

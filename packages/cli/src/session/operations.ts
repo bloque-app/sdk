@@ -127,6 +127,12 @@ const sha256 = (text: string) =>
   createHash('sha256').update(text).digest('hex');
 
 export class OperationStore {
+  /**
+   * Until when (ms) the owner can still approve what was asked for under a
+   * name. In memory: a pending approval does not outlive the process.
+   */
+  private readonly asked = new Map<string, number>();
+
   /** Which login the operations belong to (environment and identity). */
   scope = '';
 
@@ -216,9 +222,14 @@ export class OperationStore {
     return record.saved as S;
   }
 
-  /** Whether something was sent, and whether its result is known. */
-  sent(step: Step, key: string): 'done' | 'unknown' | undefined {
-    const record = this.read<Sent>(`${step} ${key}`);
+  /**
+   * Whether something was sent, and whether its result is known. `asking`:
+   * an approval that would send it is still open.
+   */
+  sent(step: Step, key: string): 'done' | 'unknown' | 'asking' | undefined {
+    const name = `${step} ${key}`;
+    if (this.now() < (this.asked.get(name) ?? 0)) return 'asking';
+    const record = this.read<Sent>(name);
     if (!record) return undefined;
     return record.result === undefined ? 'unknown' : 'done';
   }
@@ -324,10 +335,15 @@ export class OperationStore {
 
     const record: Sent = { request: digest, sentAt };
     if (!before) save(record);
+    // This send answers for itself: an earlier approval no longer counts.
+    this.asked.delete(name);
     let result: T;
     try {
       result = await send();
     } catch (err) {
+      if (err instanceof BloqueApprovalRequiredError) {
+        this.asked.set(name, err.expiresAt.getTime());
+      }
       if (!before && nothingHappened(err)) {
         // Another process may have sent it too, and saved its result.
         if (this.read<Sent>(name)?.result === undefined) {
