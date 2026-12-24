@@ -6,7 +6,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { BloqueAPIError } from '@bloque/sdk';
+import { BloqueAPIError, BloqueApprovalRequiredError } from '@bloque/sdk';
 
 import { SessionStore } from './store.ts';
 
@@ -44,42 +44,84 @@ const RESEND_WINDOW_MS = 50 * 60 * 1000;
 /** A clock can be this far behind the time saved and still be trusted. */
 const CLOCK_SKEW_MS = 60 * 1000;
 
-/** What can be sent under a key, and how to check whether it happened. */
+const NEW_KEY = 'Only if it is not there, send it with a new idempotencyKey.';
+
+/**
+ * What can be sent under a key, how to check whether it happened, and what to
+ * do once checked.
+ */
 const STEPS = {
   transfer: {
     name: 'transfer',
     look: 'Look for it with list_account_movements',
+    then: NEW_KEY,
   },
   order: {
     name: 'order',
-    look: 'Look for it first with list_account_movements',
+    look: 'This order may exist: check with list_orders (an unpaid order does not show in the account movements)',
+    then: "Ask the account's owner before creating another one, and never pay two checkout links. For a payout, also check the pending balance with get_balance.",
   },
-  card: { name: 'card', look: 'List your cards first with list_cards' },
+  card: {
+    name: 'card',
+    look: 'List your cards first with list_cards',
+    then: NEW_KEY,
+  },
   account: {
     name: 'account',
     look: 'List your accounts first with list_accounts',
+    then: NEW_KEY,
   },
   polygon: {
     name: 'Polygon account',
     look: 'List your accounts first with list_accounts',
+    then: NEW_KEY,
   },
   key: {
     name: 'BRE-B key',
     look: 'List your keys first with list_accounts',
+    then: NEW_KEY,
   },
-  // Sets the same values again, so it has no time limit.
-  settings: undefined,
+  settings: {
+    name: 'card setting',
+    look: 'Check the card with get_account',
+    then: 'If the settings are missing, set them with update_card_metadata.',
+  },
 };
 
 export type Step = keyof typeof STEPS;
 
-/** The server refused the request, so nothing moved. */
-const refused = (err: unknown): boolean =>
-  err instanceof BloqueAPIError &&
-  err.status !== undefined &&
-  err.status >= 400 &&
-  err.status < 500 &&
-  ![408, 409, 429].includes(err.status);
+/** What an order returns that is kept: nothing about who is in it. */
+interface Placed {
+  order: {
+    id: string;
+    status: string;
+    fromAmount: string;
+    toAmount: string;
+  };
+  /** The workflows give it directly; the other tools inside `execution`. */
+  checkoutUrl?: string;
+  execution?: { result?: { how?: object } };
+  rate?: unknown;
+}
+
+function summaryOf({ order, checkoutUrl, execution, rate }: Placed) {
+  const how = execution?.result?.how;
+  const { id, status, fromAmount, toAmount } = order;
+  return {
+    order: { id, status, fromAmount, toAmount },
+    checkoutUrl:
+      checkoutUrl ??
+      (how && 'url' in how ? (how.url as string | undefined) : undefined),
+    rate,
+  };
+}
+
+/**
+ * The request is waiting for the owner's approval, so nothing happened. Any
+ * other error may follow a try that did go through.
+ */
+const nothingHappened = (err: unknown): boolean =>
+  err instanceof BloqueApprovalRequiredError;
 
 const sha256 = (text: string) =>
   createHash('sha256').update(text).digest('hex');
@@ -183,13 +225,38 @@ export class OperationStore {
     step: Step,
     create: () => Promise<T>,
     load: (urn: string) => Promise<unknown>,
+    instead?: string,
   ): Promise<T> {
     let made: T | undefined;
-    const { urn } = await this.send(step, key, null, async () => {
-      made = await create();
-      return { urn: made.urn };
-    });
+    const { urn } = await this.send(
+      step,
+      key,
+      null,
+      async () => {
+        made = await create();
+        return { urn: made.urn };
+      },
+      instead,
+    );
     return made ?? ((await load(urn)) as T);
+  }
+
+  /**
+   * Places an order once per key. The first call returns all of it; a repeat
+   * returns the summary that was saved.
+   */
+  async order<T extends Placed>(key: string, place: () => Promise<T>) {
+    let placed: T | undefined;
+    const summary = await this.send('order', key, null, async () => {
+      placed = await place();
+      return summaryOf(placed);
+    });
+    return (
+      placed ?? {
+        ...summary,
+        note: 'This is the saved summary of the first result; nothing was sent.',
+      }
+    );
   }
 
   /**
@@ -216,7 +283,7 @@ export class OperationStore {
     key: string,
     request: unknown,
     send: () => Promise<T>,
-    instead = 'Only if it is not there, send it with a new idempotencyKey.',
+    instead?: string,
   ): Promise<T> {
     const name = `${step} ${key}`;
     const digest = sha256(canonical({ scope: this.scope, request }));
@@ -233,9 +300,9 @@ export class OperationStore {
     if (before?.result !== undefined) return before.result as T;
     const sentAt = before?.sentAt ?? this.now();
     const age = this.now() - sentAt;
-    if (limit && (age > RESEND_WINDOW_MS || age < -CLOCK_SKEW_MS)) {
+    if (age > RESEND_WINDOW_MS || age < -CLOCK_SKEW_MS) {
       throw new Error(
-        `This ${limit.name} was sent at ${new Date(sentAt).toISOString()} and its result is not known, so it was not sent again. ${limit.look}. ${instead}`,
+        `This ${limit.name} was sent at ${new Date(sentAt).toISOString()} and its result is not known, so it was not sent again. ${limit.look}. ${instead ?? limit.then}`,
       );
     }
 
@@ -245,16 +312,20 @@ export class OperationStore {
     try {
       result = await send();
     } catch (err) {
-      if (!before && refused(err)) {
+      if (!before && nothingHappened(err)) {
         // Another process may have sent it too, and saved its result.
         if (this.read<Sent>(name)?.result === undefined) {
           fs.rmSync(this.file(name), { force: true });
         }
       }
       const conflict = err instanceof BloqueAPIError && err.status === 409;
-      if (before && conflict && limit && step !== 'transfer') {
+      if (before && conflict && step !== 'transfer' && step !== 'settings') {
+        const next =
+          step === 'order'
+            ? limit.then
+            : 'Do not use a new idempotencyKey unless it is not there.';
         throw new Error(
-          `The repeat was answered with a conflict (409): the ${limit.name} may exist already. ${limit.look}. Do not use a new idempotencyKey unless it is not there.`,
+          `The repeat was answered with a conflict (409): the ${limit.name} may exist already. ${limit.look}. ${next}`,
         );
       }
       throw err;

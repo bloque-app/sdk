@@ -14,7 +14,11 @@ import {
 } from '../../approvals.ts';
 import { resolveMccs } from '../../categories.ts';
 import { toRaw } from '../../currency.ts';
-import { CREATE_KEY_NOTE, idempotencyKeyInput } from '../../idempotency.ts';
+import {
+  CARD_SETTINGS_NOTE,
+  CREATE_KEY_NOTE,
+  idempotencyKeyInput,
+} from '../../idempotency.ts';
 import type { BloqueClients } from '../../types.ts';
 
 export function registerSpendingRulesWorkflows(
@@ -93,7 +97,7 @@ export function registerSpendingRulesWorkflows(
   server.registerTool(
     'add_spending_category',
     {
-      description: `Add a new spending category to a card's smart routing. Creates a new account for the category and wires it into the routing rules. If the card doesn't have smart routing yet, it is automatically enabled. If funding needs the account owner's passkey approval, the category account is still created and fundingApproval carries the approvalUrl and approvalId (see check_approval); if that approval expires or is rejected, repeat only the funding step as fundingApproval.nextStep says, never this whole call. ${CREATE_KEY_NOTE} ${APPROVAL_LINK_RULE}`,
+      description: `Add a new spending category to a card's smart routing. Creates a new account for the category and wires it into the routing rules. If the card doesn't have smart routing yet, it is automatically enabled. If funding needs the account owner's passkey approval, the category account is still created and fundingApproval carries the approvalUrl and approvalId (see check_approval); if that approval expires or is rejected, repeat only the funding step as fundingApproval.nextStep says, never this whole call. ${CREATE_KEY_NOTE} ${CARD_SETTINGS_NOTE} ${APPROVAL_LINK_RULE}`,
       inputSchema: {
         cardUrn: z.string(),
         categoryName: z.string(),
@@ -186,6 +190,7 @@ export function registerSpendingRulesWorkflows(
           });
         },
         load,
+        `The "${categoryName}" account ${pocket.urn} was already created: do not repeat add_spending_category. If card ${cardUrn} does not route to it, set that with update_card_metadata; then fund it with transfer if it needs funds.`,
       );
 
       let funding: ApprovalOutcome<TransferResult> | undefined;

@@ -98,12 +98,16 @@ export function callAt(calls: Call[], index: number): Call {
 }
 
 /** Real clients, authenticated the way `bloque mcp` does with a JWT session. */
-export async function testClients(): Promise<BloqueClients> {
+export async function testClients(
+  retry: { enabled: boolean; maxRetries?: number; initialDelay?: number } = {
+    enabled: false,
+  },
+): Promise<BloqueClients> {
   const sdk = new SDK({
     auth: { type: 'jwt' },
     mode: 'sandbox',
     origin: 'test-origin',
-    retry: { enabled: false },
+    retry,
     tokenStorage: {
       get: () => 'test_access_token',
       set: () => {},

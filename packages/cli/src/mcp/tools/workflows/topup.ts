@@ -108,7 +108,7 @@ export function registerTopupWorkflows(
         extra,
         `PSE top-up of ${amount} COP into ${accountUrn}`,
         (approval) =>
-          operations.send('order', idempotencyKey, null, async () => {
+          operations.order(idempotencyKey, async () => {
             const orderResult = await clients.swap.pse.create(
               {
                 rateSig: rate.sig,
@@ -240,7 +240,7 @@ export function registerTopupWorkflows(
         extra,
         `Cash out ${amount} ${currency} from ${sourceAccountUrn} to ${bankName} account ${bankAccountNumber}`,
         (approval) =>
-          operations.send('order', idempotencyKey, null, async () => {
+          operations.order(idempotencyKey, async () => {
             const orderResult = await clients.swap.bankTransfer.create(
               {
                 rateSig: rate.sig,
@@ -385,7 +385,7 @@ export function registerTopupWorkflows(
         extra,
         `BRE-B payout of ${amount} ${sourceCurrency} from ${sourceAccountUrn} to key ${key}`,
         (approval) =>
-          operations.send('order', idempotencyKey, null, async () => {
+          operations.order(idempotencyKey, async () => {
             const orderResult = await clients.swap.breb.create(
               {
                 rateSig: rate.sig,

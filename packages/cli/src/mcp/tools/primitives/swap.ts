@@ -41,6 +41,31 @@ export function registerSwapTools(
   );
 
   server.registerTool(
+    'list_orders',
+    {
+      description:
+        'List your swap orders (PSE top-ups, bank cash-outs, BRE-B payouts) with their status and amounts in smallest units. Use it to check whether an order exists before creating another one.',
+    },
+    async () => {
+      const { orders } = await clients.swap.listOrders();
+      const result = orders.map((order) => ({
+        id: order.id,
+        status: order.status,
+        fromAsset: order.fromAsset,
+        toAsset: order.toAsset,
+        fromMedium: order.fromMedium,
+        toMedium: order.toMedium,
+        fromAmount: order.fromAmount,
+        toAmount: order.toAmount,
+        createdAt: order.createdAt,
+      }));
+      return {
+        content: [{ type: 'text', text: JSON.stringify(result, null, 2) }],
+      };
+    },
+  );
+
+  server.registerTool(
     'list_pse_banks',
     {
       description:
@@ -122,7 +147,7 @@ export function registerSwapTools(
         extra,
         `PSE order: ${amountSrc ?? amountDst} into ${depositUrn}`,
         (approval) =>
-          operations.send('order', idempotencyKey, null, () =>
+          operations.order(idempotencyKey, () =>
             clients.swap.pse.create(
               {
                 rateSig: saved?.rateSig ?? rateSig,
@@ -211,7 +236,7 @@ export function registerSwapTools(
         extra,
         `Bank transfer order: ${amountSrc ?? amountDst} from ${sourceAccountUrn} to ${toMedium} account ${bankAccountNumber}`,
         (approval) =>
-          operations.send('order', idempotencyKey, null, () =>
+          operations.order(idempotencyKey, () =>
             clients.swap.bankTransfer.create(
               {
                 rateSig: saved?.rateSig ?? rateSig,
@@ -294,7 +319,7 @@ export function registerSwapTools(
         extra,
         `BRE-B payout: ${amountSrc ?? amountDst} from ${sourceAccountUrn} to key ${keyValue}`,
         (approval) =>
-          operations.send('order', idempotencyKey, null, () =>
+          operations.order(idempotencyKey, () =>
             clients.swap.breb.create(
               {
                 rateSig: saved?.rateSig ?? rateSig,

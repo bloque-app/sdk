@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { BloqueAPIError } from '@bloque/sdk';
+import { BloqueAPIError, BloqueApprovalRequiredError } from '@bloque/sdk';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
@@ -161,8 +161,11 @@ function backend(): Call[] {
 }
 
 /** One run of `bloque mcp`: nothing is shared with another but the folder. */
-async function start(store = new OperationStore(dir)) {
-  const clients = await testClients();
+async function start(
+  store = new OperationStore(dir),
+  retry?: Parameters<typeof testClients>[0],
+) {
+  const clients = await testClients(retry);
   const server = new McpServer({ name: 'bloque-test', version: '0.0.0' });
   registerTransferTools(server, clients, store);
   registerSwapTools(server, clients, store);
@@ -468,7 +471,9 @@ describe('a transfer whose result was lost', () => {
     let now = 0;
     const store = () => new OperationStore(dir, () => now);
     const refuse = () =>
-      Promise.reject(new BloqueAPIError('approval', { status: 428 }));
+      Promise.reject(
+        new BloqueApprovalRequiredError('approval', { status: 428 }),
+      );
     await expect(store().transfer('key-1', request, refuse)).rejects.toThrow();
     now = 120 * MINUTE;
     const send = async () => 'sent';
@@ -491,7 +496,9 @@ describe('a transfer whose result was lost', () => {
     const store = () => new OperationStore(dir, () => now);
     await expect(store().transfer('key-1', request, lost)).rejects.toThrow();
     const refuse = () =>
-      Promise.reject(new BloqueAPIError('approval', { status: 428 }));
+      Promise.reject(
+        new BloqueApprovalRequiredError('approval', { status: 428 }),
+      );
     await expect(store().transfer('key-1', request, refuse)).rejects.toThrow();
     now = 120 * MINUTE;
     await expect(
@@ -862,7 +869,11 @@ describe('an order', () => {
       const first = await run(tool, toolCall(tool));
       expect(first.isError).toBeFalsy();
       clock.now = 24 * 60 * MINUTES;
-      expect(await run(tool, toolCall(tool))).toEqual(first);
+      const again = await run(tool, toolCall(tool));
+      const summary = JSON.parse(again.text);
+      expect(summary.order.id).toBe('ord-1');
+      expect(summary.note).toContain('saved summary');
+      expect(await run(tool, toolCall(tool))).toEqual(again);
       expect(writes(calls, '/api/order')).toHaveLength(1);
     },
   );
@@ -880,7 +891,7 @@ describe('an order', () => {
       clock.now = 51 * MINUTES;
       const late = await run(tool, toolCall(tool));
       expect(late.isError).toBe(true);
-      expect(late.text).toContain('Look for it first');
+      expect(late.text).toContain('may exist');
       expect(writes(calls, '/api/order')).toHaveLength(2);
     },
   );
@@ -993,26 +1004,6 @@ describe('a step that finished', () => {
       expect(patches(calls)).toHaveLength(1);
     },
   );
-
-  it('a card setting with a lost answer is sent again at any time', async () => {
-    const calls = backend();
-    const failing = { on: true };
-    const answer = globalThis.fetch;
-    globalThis.fetch = (async (url: string | URL, init?: RequestInit) => {
-      const response = await answer(url, init);
-      return failing.on && init?.method === 'PATCH'
-        ? json(502, { message: 'no' })
-        : response;
-    }) as typeof fetch;
-    const { clock, run } = clocked();
-    const args = { ...toolCall('create_card'), allowedCategories: ['food'] };
-    await run('create_card', args);
-    failing.on = false;
-    clock.now = 24 * 60 * MINUTES;
-    const again = await run('create_card', args);
-    expect(again.isError).toBeFalsy();
-    expect(patches(calls)).toHaveLength(2);
-  });
 });
 
 describe('the clock and two processes', () => {
@@ -1046,8 +1037,8 @@ describe('the clock and two processes', () => {
         }),
     );
     await store().transfer('key-1', request, async () => 'done');
-    refuse(new BloqueAPIError('refused', { status: 400 }));
-    await expect(first).rejects.toThrow('refused');
+    refuse(new BloqueApprovalRequiredError('refused', { status: 428 }));
+    await expect(first).rejects.toThrow('approve');
     expect(await store().transfer('key-1', request, async () => 'again')).toBe(
       'done',
     );
@@ -1107,5 +1098,315 @@ describe('the description of a keyed tool', () => {
         true,
       ]);
     }
+  });
+});
+
+describe("a refusal of the SDK's own retry, after a try that was lost", () => {
+  it.each(
+    (
+      [
+        ['transfer', '/transfer'],
+        ['topup_via_pse', '/api/order'],
+        ['create_raw_card', '/api/mediums/card'],
+      ] as const
+    ).flatMap(([tool, url]) =>
+      [400, 401, 403].map((status) => [tool, url, status] as const),
+    ),
+  )('%s keeps the key (%s then %d)', async (tool, url, status) => {
+    const calls = backend();
+    const answer = globalThis.fetch;
+    let tries = 0;
+    globalThis.fetch = (async (to: string | URL, init?: RequestInit) => {
+      const response = await answer(to, init);
+      const write = (init?.method ?? 'GET') !== 'GET';
+      if (!write || !new URL(String(to)).pathname.endsWith(url)) {
+        return response;
+      }
+      if (++tries === 1) throw new TypeError('fetch failed');
+      return json(status, { message: 'no' });
+    }) as typeof fetch;
+    let now = 0;
+    const run = async () => {
+      const client = await start(new OperationStore(dir, () => now), {
+        enabled: true,
+        initialDelay: 1,
+      });
+      return client.callTool({ name: tool, arguments: toolCall(tool) });
+    };
+    await run();
+    expect(writes(calls, url)).toHaveLength(2);
+    now = 24 * 60 * MINUTES;
+    const late = await run();
+    expect(late.isError).toBe(true);
+    expect(writes(calls, url)).toHaveLength(2);
+  });
+});
+
+/** Every made-up personal value below starts like this. */
+const PRIVATE = 'zzprivate';
+
+/** The backend, answering with personal data where an answer can carry it. */
+function personal() {
+  const calls = backend();
+  const answer = globalThis.fetch;
+  globalThis.fetch = (async (url: string | URL, init?: RequestInit) => {
+    const response = await answer(url, init);
+    const { pathname } = new URL(String(url));
+    if (pathname === '/api/order') {
+      return json(200, {
+        result: {
+          order: {
+            id: 'ord-1',
+            status: 'pending',
+            from_amount: '10',
+            to_amount: '20',
+            taker: `${PRIVATE}-taker`,
+            metadata: { name: `${PRIVATE} name` },
+            webhook_url: `https://example.com/${PRIVATE}`,
+          },
+          execution: {
+            node_id: `${PRIVATE}-node`,
+            result: {
+              status: 'paused',
+              name: `${PRIVATE}-step`,
+              callback_token: `${PRIVATE}-token`,
+              how: { type: 'REDIRECT', url: 'https://example.com/pay/1' },
+            },
+          },
+        },
+        req_id: 'r',
+      });
+    }
+    if (pathname.endsWith('/resolve-key')) {
+      return json(200, {
+        result: {
+          resolutionId: 'res-1',
+          owner: { name: `${PRIVATE} recipient`, id: `${PRIVATE}-id` },
+          participant: { name: `${PRIVATE} bank` },
+          account: { number: `${PRIVATE}-number` },
+        },
+      });
+    }
+    return response;
+  }) as typeof fetch;
+  return calls;
+}
+
+const saved = () => {
+  const folder = path.join(dir, 'operations');
+  return fs
+    .readdirSync(folder)
+    .map((name) => fs.readFileSync(path.join(folder, name), 'utf-8'))
+    .join('\n');
+};
+
+const person = {
+  customerEmail: `${PRIVATE}@example.com`,
+  userLegalId: `${PRIVATE}-legal`,
+  fullName: `${PRIVATE} owner`,
+  phoneNumber: `${PRIVATE}-phone`,
+  webhookUrl: `https://example.com/${PRIVATE}-hook`,
+};
+const holder = {
+  bankAccountNumber: `${PRIVATE}-account`,
+  bankAccountHolderName: `${PRIVATE} holder`,
+};
+
+describe('what is saved on disk', () => {
+  it.each([
+    ['create_pse_order', { ...pseOrder, ...person }],
+    ['create_bank_transfer_order', { ...bankOrder, ...holder }],
+    [
+      'create_breb_order',
+      {
+        ...brebOrder,
+        keyValue: `${PRIVATE}-key`,
+        metadata: { note: `${PRIVATE} note` },
+      },
+    ],
+    ['topup_via_pse', { ...topup, ...person }],
+    [
+      'cashout_to_bank',
+      {
+        ...holder,
+        bankAccountType: 'savings',
+        sourceAccountUrn: ACC,
+        amount: '10',
+        bankName: 'bancolombia',
+        idType: 'CC',
+        idNumber: `${PRIVATE}-legal`,
+      },
+    ],
+    [
+      'send_to_breb_key',
+      { sourceAccountUrn: ACC, amount: '10', key: `${PRIVATE}-key` },
+    ],
+  ] as Array<[string, Record<string, unknown>]>)(
+    '%s keeps a summary with no personal data',
+    async (tool, args) => {
+      personal();
+      const keyed = { ...args, idempotencyKey: 'operation-1' };
+      const first = await call(tool, keyed);
+      expect(first.isError).toBeFalsy();
+      expect(saved()).not.toContain(PRIVATE);
+      const again = await call(tool, keyed);
+      expect(again.text).not.toContain(PRIVATE);
+      const summary = JSON.parse(again.text);
+      expect(summary.order).toEqual({
+        id: 'ord-1',
+        status: 'pending',
+        fromAmount: '10',
+        toAmount: '20',
+      });
+      // The link is kept by every tool whose first answer carried it.
+      const link = 'https://example.com/pay/1';
+      expect(summary.checkoutUrl).toBe(
+        first.text.includes(link) ? link : undefined,
+      );
+      if (tool.includes('pse')) expect(summary.checkoutUrl).toBe(link);
+      expect(summary.note).toContain('saved summary');
+      expect(first.text).not.toContain('saved summary');
+    },
+  );
+
+  it('the first answer of an order still has everything', async () => {
+    personal();
+    const first = await call('create_pse_order', toolCall('create_pse_order'));
+    expect(first.text).toContain(`${PRIVATE}-taker`);
+  });
+
+  it('a transfer and a batch keep nothing of what was asked', async () => {
+    personal();
+    const metadata = { note: `${PRIVATE} note` };
+    await call('transfer', { ...transfer, metadata });
+    await call('batch_transfer', {
+      ...toolCall('batch_transfer'),
+      metadata,
+      webhookUrl: `https://example.com/${PRIVATE}`,
+    });
+    expect(saved()).not.toContain(PRIVATE);
+  });
+});
+
+describe('a card funded on creation', () => {
+  const restricted = { allowedCategories: ['food'] };
+  const funded = [
+    ['create_card', { fundFromUrn: ACC, fundAmount: '5', ...restricted }],
+    ['create_disposable_card', { sourceUrn: ACC, amount: '5', ...restricted }],
+  ] as Array<[string, Record<string, unknown>]>;
+
+  it.each(funded)('%s sets the card before funding it', async (tool, args) => {
+    const calls = backend();
+    await call(tool, { ...args, idempotencyKey: 'operation-1' });
+    const order = calls
+      .filter((c) => c.method === 'PATCH' || c.url.endsWith('/transfer'))
+      .map((c) => (c.method === 'PATCH' ? 'settings' : 'funding'));
+    expect(order).toEqual(['settings', 'funding']);
+  });
+
+  it.each(funded)(
+    '%s does not fund when the settings got no answer',
+    async (tool, args) => {
+      const calls = backend();
+      failPatches();
+      await call(tool, { ...args, idempotencyKey: 'operation-1' });
+      expect(writes(calls, '/transfer')).toHaveLength(0);
+    },
+  );
+});
+
+/** Every card setting answers 502. */
+function failPatches() {
+  const answer = globalThis.fetch;
+  globalThis.fetch = (async (url: string | URL, init?: RequestInit) => {
+    const response = await answer(url, init);
+    return init?.method === 'PATCH' ? json(502, { message: 'no' }) : response;
+  }) as typeof fetch;
+}
+
+describe('card settings with a lost answer', () => {
+  it.each([
+    [
+      'create_card',
+      { allowedCategories: ['food'] },
+      'did:bloque:account:card:new-',
+    ],
+    [
+      'create_disposable_card',
+      { allowedCategories: ['food'] },
+      'did:bloque:account:card:new-',
+    ],
+    [
+      'add_spending_category',
+      { categories: ['food'] },
+      'did:bloque:account:virtual:new-',
+    ],
+  ] as Array<[string, Record<string, unknown>, string]>)(
+    '%s sends them again within the window, and not after',
+    async (tool, extra, created) => {
+      const calls = backend();
+      failPatches();
+      const patches = () => calls.filter((c) => c.method === 'PATCH').length;
+      const { clock, run } = clocked();
+      const args = { ...toolCall(tool), ...extra };
+      await run(tool, args);
+      clock.now = 49 * MINUTES;
+      await run(tool, args);
+      expect(patches()).toBe(2);
+      clock.now = 51 * MINUTES;
+      const late = await run(tool, args);
+      expect(late.isError).toBe(true);
+      expect(late.text).toContain('get_account');
+      expect(late.text).toContain(created);
+      expect(late.text).toContain(`do not repeat ${tool}`);
+      expect(late.text).not.toContain('a new idempotencyKey');
+      expect(patches()).toBe(2);
+    },
+  );
+});
+
+describe('an order that may exist', () => {
+  it.each(ORDERS)('%s does not invite a new key', async (tool) => {
+    backend();
+    const failing = failWrites('/api/order');
+    const { clock, run } = clocked();
+    await run(tool, toolCall(tool));
+    failing.status = 409;
+    const conflict = await run(tool, toolCall(tool));
+    clock.now = 51 * MINUTES;
+    const late = await run(tool, toolCall(tool));
+    for (const { text } of [conflict, late]) {
+      expect(text).toContain('may exist');
+      expect(text).toContain('list_orders');
+      expect(text).toContain("account's owner");
+      expect(text).toContain('never pay two checkout links');
+      expect(text).toContain('pending balance');
+      expect(text).not.toContain('new idempotencyKey');
+    }
+  });
+
+  it('list_orders reads the orders, without the personal fields', async () => {
+    backend();
+    const answer = globalThis.fetch;
+    globalThis.fetch = (async (url: string | URL, init?: RequestInit) => {
+      const response = await answer(url, init);
+      return new URL(String(url)).pathname.startsWith('/api/order/taker/')
+        ? json(200, {
+            orders: [
+              {
+                id: 'ord-9',
+                status: 'pending',
+                from_amount: '10',
+                taker: `${PRIVATE}-taker`,
+                metadata: { name: PRIVATE },
+              },
+            ],
+          })
+        : response;
+    }) as typeof fetch;
+    const { text } = await call('list_orders', {});
+    expect(JSON.parse(text)).toEqual([
+      { id: 'ord-9', status: 'pending', fromAmount: '10' },
+    ]);
   });
 });
