@@ -15,10 +15,10 @@ import {
 import { resolveMccs } from '../../categories.ts';
 import { toRaw } from '../../currency.ts';
 import {
+  afterCreating,
   CARD_SETTINGS_NOTE,
   CREATE_KEY_NOTE,
   idempotencyKeyInput,
-  afterCreating,
 } from '../../idempotency.ts';
 import type { BloqueClients } from '../../types.ts';
 

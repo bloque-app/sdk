@@ -14,9 +14,9 @@ import {
 } from '../../approvals.ts';
 import { toRaw } from '../../currency.ts';
 import {
+  afterCreating,
   CREATE_KEY_NOTE,
   idempotencyKeyInput,
-  afterCreating,
 } from '../../idempotency.ts';
 import type { BloqueClients } from '../../types.ts';
 
