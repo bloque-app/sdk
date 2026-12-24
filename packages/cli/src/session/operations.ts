@@ -302,7 +302,7 @@ export class OperationStore {
     const age = this.now() - sentAt;
     if (age > RESEND_WINDOW_MS || age < -CLOCK_SKEW_MS) {
       throw new Error(
-        `This ${limit.name} was sent at ${new Date(sentAt).toISOString()} and its result is not known, so it was not sent again. ${limit.look}. ${instead ?? limit.then}`,
+        `This ${limit.name} was sent at ${new Date(sentAt).toISOString()} and its result is not known, so it was not sent again. ${limit.look}. ${instead ?? limit.next}`,
       );
     }
 
@@ -322,7 +322,7 @@ export class OperationStore {
       if (before && conflict && step !== 'transfer' && step !== 'settings') {
         const next =
           step === 'order'
-            ? limit.then
+            ? limit.next
             : 'Do not use a new idempotencyKey unless it is not there.';
         throw new Error(
           `The repeat was answered with a conflict (409): the ${limit.name} may exist already. ${limit.look}. ${next}`,
