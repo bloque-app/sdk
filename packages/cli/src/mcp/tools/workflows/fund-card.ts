@@ -11,7 +11,7 @@ import {
   runWithApproval,
 } from '../../approvals.ts';
 import { humanizeBalance, toRaw } from '../../currency.ts';
-import { idempotencyKeyInput } from '../../idempotency.ts';
+import { fundingKeyInput } from '../../idempotency.ts';
 import type { BloqueClients } from '../../types.ts';
 
 export function registerFundCardWorkflows(
@@ -28,7 +28,7 @@ export function registerFundCardWorkflows(
         sourceUrn: z.string(),
         amount: z.string(),
         currency: z.string().optional().default('USD'),
-        idempotencyKey: idempotencyKeyInput,
+        idempotencyKey: fundingKeyInput,
       },
     },
     async ({ cardUrn, sourceUrn, amount, currency, idempotencyKey }, extra) => {

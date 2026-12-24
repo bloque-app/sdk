@@ -13,12 +13,14 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import {
+  approvalRequired,
   type Call,
   json,
   testClients,
   transferOk,
 } from '../approvals/test-support.ts';
 import { OperationStore } from '../session/operations.ts';
+import { registerApprovalTools } from './approvals.ts';
 import { registerAccountTools } from './tools/primitives/accounts.ts';
 import { registerCardTools } from './tools/primitives/card.ts';
 import { registerPolygonTools } from './tools/primitives/polygon.ts';
@@ -174,6 +176,7 @@ async function start(store = new OperationStore(dir)) {
   registerPolygonTools(server, clients, store);
   registerVirtualTools(server, clients, store);
   registerUsTools(server, clients, store);
+  registerApprovalTools(server);
   const [a, b] = InMemoryTransport.createLinkedPair();
   await server.connect(b);
   const client = new Client({ name: 'test-client', version: '0.0.0' });
@@ -738,4 +741,66 @@ describe('what is derived from a key and saved with it', () => {
       expect(keys(calls, '/transfer')).toEqual(['operation-1:fund']);
     },
   );
+});
+
+describe('the longest key', () => {
+  const KEY = 'k'.repeat(100);
+
+  it.each([
+    ['create_card', { fundFromUrn: ACC, fundAmount: '5' }, 'fund_card'],
+    ['create_disposable_card', { sourceUrn: ACC, amount: '5' }, 'fund_card'],
+    ['create_account', { fundFromUrn: ACC, fundAmount: '5' }, 'transfer'],
+    [
+      'add_spending_category',
+      {
+        cardUrn: CARD,
+        categoryName: 'food',
+        fundFromUrn: ACC,
+        fundAmount: '5',
+      },
+      'transfer',
+    ],
+  ] as Array<[string, Record<string, unknown>, string]>)(
+    'works in %s, and in the funding step it hands back',
+    async (tool, args, next) => {
+      const calls = backend();
+      const answer = globalThis.fetch;
+      let asked = false;
+      // The funding needs an approval that has already expired.
+      globalThis.fetch = (async (url: string | URL, init?: RequestInit) => {
+        const response = await answer(url, init);
+        if (asked || !String(url).endsWith('/transfer')) return response;
+        asked = true;
+        return approvalRequired(-1);
+      }) as typeof fetch;
+
+      const first = await call(tool, { ...args, idempotencyKey: KEY });
+      const { fundingApproval } = JSON.parse(first.text);
+      const checked = await call('check_approval', {
+        approvalId: fundingApproval.approvalId,
+      });
+      const { nextStep } = JSON.parse(checked.text) as { nextStep: string };
+      expect(nextStep).toContain(`Call ${next} with`);
+      const handedBack = Object.fromEntries(
+        [...nextStep.matchAll(/(\w+) "([^"]*)"/g)].map(([, name, value]) => [
+          name,
+          value,
+        ]),
+      );
+      expect(handedBack.idempotencyKey).toBe(`${KEY}:fund`);
+
+      const retry = await call(next, handedBack);
+      expect(retry.isError).toBeFalsy();
+      expect(keys(calls, '/transfer')).toEqual([`${KEY}:fund`, `${KEY}:fund`]);
+    },
+  );
+
+  it('one character more is refused before anything is sent', async () => {
+    const calls = backend();
+    for (const [tool, args] of TOOL_CALLS) {
+      const refused = await call(tool, { ...args, idempotencyKey: `${KEY}k` });
+      expect([tool, refused.isError]).toEqual([tool, true]);
+    }
+    expect(calls).toHaveLength(0);
+  });
 });

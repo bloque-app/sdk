@@ -176,7 +176,7 @@ claude mcp add bloque -- npx -y @bloque/cli mcp
 
 ## Repeating a Call
 
-Every tool that moves money or creates something billable (transfers, swap orders, funding, new cards, accounts and BRE-B keys) requires an `idempotencyKey`: 8 to 128 letters, digits, `.`, `_`, `:` or `-`.
+Every tool that moves money or creates something billable (transfers, swap orders, funding, new cards, accounts and BRE-B keys) requires an `idempotencyKey`: 8 to 100 letters, digits, `.`, `_`, `:` or `-`.
 
 - A **new operation** takes a new value, for example a UUID.
 - A **retry** of the same operation, after an error, a lost answer or a restart, takes the same value and the same inputs.

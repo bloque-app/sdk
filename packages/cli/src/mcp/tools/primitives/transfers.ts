@@ -11,7 +11,7 @@ import {
   runWithApproval,
 } from '../../approvals.ts';
 import { toHuman, toRaw } from '../../currency.ts';
-import { idempotencyKeyInput } from '../../idempotency.ts';
+import { fundingKeyInput, idempotencyKeyInput } from '../../idempotency.ts';
 import type { BloqueClients } from '../../types.ts';
 
 export function registerTransferTools(
@@ -29,7 +29,7 @@ export function registerTransferTools(
         amount: z.string(),
         currency: z.string().default('USD'),
         metadata: z.record(z.string(), z.unknown()).optional(),
-        idempotencyKey: idempotencyKeyInput,
+        idempotencyKey: fundingKeyInput,
       },
     },
     async (
