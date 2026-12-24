@@ -245,14 +245,24 @@ export function registerCardWorkflows(
             extra,
             `Fund card ${card.urn} (account ${virtualAccount.urn}) with ${fundAmount} ${currency} from ${fundFromUrn}`,
             (approval) =>
-              clients.accounts.transfer(
+              operations.transfer(
+                `${idempotencyKey}:fund`,
                 {
                   sourceUrn: fundFromUrn,
                   destinationUrn: virtualAccount.urn,
                   amount: rawAmount,
                   asset: asset as SupportedAsset,
                 },
-                { idempotencyKey: `${idempotencyKey}:fund`, approval },
+                () =>
+                  clients.accounts.transfer(
+                    {
+                      sourceUrn: fundFromUrn,
+                      destinationUrn: virtualAccount.urn,
+                      amount: rawAmount,
+                      asset: asset as SupportedAsset,
+                    },
+                    { idempotencyKey: `${idempotencyKey}:fund`, approval },
+                  ),
               ),
             {
               repeatWith: repeatStepWith(
@@ -403,14 +413,24 @@ export function registerCardWorkflows(
           extra,
           `Fund disposable card ${card.urn} (account ${pocket.urn}) with ${amount} ${currency} from ${sourceUrn}`,
           (approval) =>
-            clients.accounts.transfer(
+            operations.transfer(
+              `${idempotencyKey}:fund`,
               {
                 sourceUrn,
                 destinationUrn: pocket.urn,
                 amount: rawAmount,
                 asset: asset as SupportedAsset,
               },
-              { idempotencyKey: `${idempotencyKey}:fund`, approval },
+              () =>
+                clients.accounts.transfer(
+                  {
+                    sourceUrn,
+                    destinationUrn: pocket.urn,
+                    amount: rawAmount,
+                    asset: asset as SupportedAsset,
+                  },
+                  { idempotencyKey: `${idempotencyKey}:fund`, approval },
+                ),
             ),
           {
             repeatWith: repeatStepWith(

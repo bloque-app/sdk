@@ -67,14 +67,24 @@ export function registerFundCardWorkflows(
         extra,
         `Fund card ${cardUrn} with ${amount} ${currency} from ${sourceUrn}`,
         async (approval) => ({
-          transferResult: await clients.accounts.transfer(
+          transferResult: await operations.transfer(
+            idempotencyKey,
             {
               sourceUrn,
               destinationUrn: pocket.urn,
               amount: rawAmount,
               asset: asset as SupportedAsset,
             },
-            { idempotencyKey, approval },
+            () =>
+              clients.accounts.transfer(
+                {
+                  sourceUrn,
+                  destinationUrn: pocket.urn,
+                  amount: rawAmount,
+                  asset: asset as SupportedAsset,
+                },
+                { idempotencyKey, approval },
+              ),
           ),
         }),
       );

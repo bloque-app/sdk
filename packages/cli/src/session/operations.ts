@@ -6,6 +6,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
+import { BloqueAPIError } from '@bloque/sdk';
+
 import { SessionStore } from './store.ts';
 
 interface OperationRecord {
@@ -31,6 +33,28 @@ function canonical(value: unknown): string {
   return JSON.stringify(value) ?? 'null';
 }
 
+/** What was sent under a transfer key, and its result once known. */
+interface SentTransfer {
+  request: string;
+  /** When it was first sent (ms). */
+  sentAt: number;
+  result?: unknown;
+}
+
+/**
+ * How long a transfer whose result is unknown can be sent again. The server
+ * recognizes a key for one hour; this stays under it.
+ */
+const RESEND_WINDOW_MS = 50 * 60 * 1000;
+
+/** The server refused the request, so nothing moved. */
+const refused = (err: unknown): boolean =>
+  err instanceof BloqueAPIError &&
+  err.status !== undefined &&
+  err.status >= 400 &&
+  err.status < 500 &&
+  ![408, 409, 429].includes(err.status);
+
 const sha256 = (text: string) =>
   createHash('sha256').update(text).digest('hex');
 
@@ -39,7 +63,10 @@ export class OperationStore {
   scope = '';
 
   /** @param root Folder of the CLI's state; the session's by default. */
-  constructor(private readonly root?: string) {}
+  constructor(
+    private readonly root?: string,
+    private readonly now: () => number = Date.now,
+  ) {}
 
   private get dir(): string {
     return path.join(this.root ?? SessionStore.SESSION_DIR, 'operations');
@@ -49,7 +76,9 @@ export class OperationStore {
     return path.join(this.dir, `${sha256(key)}.json`);
   }
 
-  private read(key: string): OperationRecord | undefined {
+  private read<R extends { request: string } = OperationRecord>(
+    key: string,
+  ): R | undefined {
     let text: string;
     try {
       text = fs.readFileSync(this.file(key), 'utf-8');
@@ -58,7 +87,7 @@ export class OperationStore {
       throw err;
     }
     try {
-      const record = JSON.parse(text) as OperationRecord;
+      const record = JSON.parse(text) as R;
       if (typeof record.request === 'string') return record;
     } catch {
       // reported below
@@ -68,7 +97,7 @@ export class OperationStore {
     );
   }
 
-  private write(file: string, record: OperationRecord): string {
+  private write(file: string, record: OperationRecord | SentTransfer): string {
     fs.mkdirSync(this.dir, { recursive: true, mode: 0o700 });
     const temp = `${file}.${randomUUID()}.tmp`;
     fs.writeFileSync(temp, JSON.stringify(record), { mode: 0o600 });
@@ -150,6 +179,52 @@ export class OperationStore {
     const resource = await create();
     this.remember(key, step, resource?.urn);
     return resource;
+  }
+
+  /**
+   * Sends a transfer once per key. A repeat gets the result of the first one.
+   * If that result was lost, it is sent again only while the server still
+   * recognizes the key; later it could move the money a second time.
+   */
+  async transfer<T>(
+    key: string,
+    request: unknown,
+    send: () => Promise<T>,
+  ): Promise<T> {
+    const name = `transfer ${key}`;
+    const digest = sha256(canonical({ scope: this.scope, request }));
+    const save = (record: SentTransfer) =>
+      fs.renameSync(this.write(this.file(name), record), this.file(name));
+
+    const before = this.read<SentTransfer>(name);
+    if (before && before.request !== digest) {
+      throw new Error(
+        'This idempotencyKey was already used for another transfer, so nothing was sent. Use a new key for a new transfer.',
+      );
+    }
+    if (before?.result !== undefined) return before.result as T;
+    const sentAt = before?.sentAt ?? this.now();
+    if (this.now() - sentAt > RESEND_WINDOW_MS) {
+      throw new Error(
+        `This transfer was sent at ${new Date(sentAt).toISOString()} and its result is not known, so it was not sent again: that could move the money twice. Look for it with list_account_movements. Only if it is not there, send it with a new idempotencyKey.`,
+      );
+    }
+
+    const record: SentTransfer = { request: digest, sentAt };
+    if (!before) save(record);
+    let result: T;
+    try {
+      result = await send();
+    } catch (err) {
+      if (!before && refused(err)) fs.rmSync(this.file(name), { force: true });
+      throw err;
+    }
+    try {
+      save({ ...record, result });
+    } catch {
+      // It was sent; failing the call now would hide it.
+    }
+    return result;
   }
 }
 

@@ -48,7 +48,8 @@ export function registerTransferTools(
         extra,
         `Transfer ${amount} ${currency} from ${sourceUrn} to ${destinationUrn}`,
         async (approval) => {
-          const result = await clients.accounts.transfer(
+          const result = await operations.transfer(
+            idempotencyKey,
             {
               sourceUrn,
               destinationUrn,
@@ -56,7 +57,17 @@ export function registerTransferTools(
               asset: asset as SupportedAsset,
               metadata,
             },
-            { idempotencyKey, approval },
+            () =>
+              clients.accounts.transfer(
+                {
+                  sourceUrn,
+                  destinationUrn,
+                  amount: rawAmount,
+                  asset: asset as SupportedAsset,
+                  metadata,
+                },
+                { idempotencyKey, approval },
+              ),
           );
           const human = toHuman(rawAmount, asset);
           return { ...result, amount: human.amount, currency: human.currency };
@@ -112,9 +123,14 @@ export function registerTransferTools(
         extra,
         `Batch transfer "${reference}" (${items.length} operations)`,
         (approval) =>
-          clients.accounts.batchTransfer(
+          operations.transfer(
+            idempotencyKey,
             { reference, operations: mappedOps, metadata, webhookUrl },
-            { idempotencyKey, approval },
+            () =>
+              clients.accounts.batchTransfer(
+                { reference, operations: mappedOps, metadata, webhookUrl },
+                { idempotencyKey, approval },
+              ),
           ),
       );
       return approvalToolResult(outcome);

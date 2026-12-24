@@ -72,14 +72,24 @@ export function registerAccountWorkflows(
           extra,
           `Fund account ${pocket.urn} with ${fundAmount} ${currency} from ${fundFromUrn}`,
           (approval) =>
-            clients.accounts.transfer(
+            operations.transfer(
+              `${idempotencyKey}:fund`,
               {
                 sourceUrn: fundFromUrn,
                 destinationUrn: pocket.urn,
                 amount: rawAmount,
                 asset: asset as SupportedAsset,
               },
-              { idempotencyKey: `${idempotencyKey}:fund`, approval },
+              () =>
+                clients.accounts.transfer(
+                  {
+                    sourceUrn: fundFromUrn,
+                    destinationUrn: pocket.urn,
+                    amount: rawAmount,
+                    asset: asset as SupportedAsset,
+                  },
+                  { idempotencyKey: `${idempotencyKey}:fund`, approval },
+                ),
             ),
           {
             repeatWith: repeatStepWith(

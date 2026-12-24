@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { BloqueAPIError } from '@bloque/sdk';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
@@ -262,16 +263,12 @@ describe('operation keys', () => {
     }
   });
 
-  it('a transfer repeated after a restart sends the same key', async () => {
+  it('a transfer repeated after a restart is sent once, with the first result', async () => {
     const calls = backend();
-    await call('transfer', transfer);
-    await call('transfer', transfer);
-    expect(keys(calls, '/transfer')).toEqual([
-      'transfer-key-1',
-      'transfer-key-1',
-    ]);
-    const [first, second] = writes(calls, '/transfer');
-    expect(second?.body).toEqual(first?.body);
+    const first = await call('transfer', transfer);
+    const again = await call('transfer', transfer);
+    expect(keys(calls, '/transfer')).toEqual(['transfer-key-1']);
+    expect(again).toEqual(first);
   });
 
   it('the same key with another amount or destination sends nothing', async () => {
@@ -423,10 +420,94 @@ describe('operation keys', () => {
     expect(keys(calls, '/api/mediums/virtual')).toEqual(['card-key-1:account']);
     expect(keys(calls, '/api/mediums/polygon')).toEqual(['card-key-1:polygon']);
     expect(keys(calls, '/api/mediums/card')).toEqual(['card-key-1:card']);
-    expect(keys(calls, '/transfer')).toEqual([
-      'card-key-1:fund',
-      'card-key-1:fund',
-    ]);
+    expect(keys(calls, '/transfer')).toEqual(['card-key-1:fund']);
+  });
+});
+
+describe('a transfer whose result was lost', () => {
+  const MINUTE = 60_000;
+  const lost = () =>
+    Promise.reject(new BloqueAPIError('gateway', { status: 502 }));
+  const request = { sourceUrn: ACC, destinationUrn: DEST, amount: '1' };
+
+  it('is sent again within the hour, and not after', async () => {
+    let now = 0;
+    const store = () => new OperationStore(dir, () => now);
+    let sent = 0;
+    const send = () => {
+      sent++;
+      return lost();
+    };
+    await expect(store().transfer('key-1', request, send)).rejects.toThrow();
+    now = 49 * MINUTE;
+    await expect(store().transfer('key-1', request, send)).rejects.toThrow();
+    expect(sent).toBe(2);
+    // Counted from the first time it was sent, not from the last.
+    now = 51 * MINUTE;
+    await expect(store().transfer('key-1', request, send)).rejects.toThrow(
+      'list_account_movements',
+    );
+    expect(sent).toBe(2);
+  });
+
+  it('keeps the result for good once it is known', async () => {
+    let now = 0;
+    const store = () => new OperationStore(dir, () => now);
+    await store().transfer('key-1', request, async () => 'first');
+    now = 30 * 24 * 60 * MINUTE;
+    const send = async () => 'second';
+    expect(await store().transfer('key-1', request, send)).toBe('first');
+  });
+
+  it('can be sent at any time if the server had refused it', async () => {
+    let now = 0;
+    const store = () => new OperationStore(dir, () => now);
+    const refuse = () =>
+      Promise.reject(new BloqueAPIError('approval', { status: 428 }));
+    await expect(store().transfer('key-1', request, refuse)).rejects.toThrow();
+    now = 120 * MINUTE;
+    const send = async () => 'sent';
+    expect(await store().transfer('key-1', request, send)).toBe('sent');
+  });
+
+  it.each([408, 409, 429])('a %d does not count as refused', async (status) => {
+    let now = 0;
+    const store = () => new OperationStore(dir, () => now);
+    const unsure = () => Promise.reject(new BloqueAPIError('x', { status }));
+    await expect(store().transfer('key-1', request, unsure)).rejects.toThrow();
+    now = 120 * MINUTE;
+    await expect(
+      store().transfer('key-1', request, async () => 'sent'),
+    ).rejects.toThrow('was not sent again');
+  });
+
+  it('a refusal of the repeat does not clear the first one', async () => {
+    let now = 0;
+    const store = () => new OperationStore(dir, () => now);
+    await expect(store().transfer('key-1', request, lost)).rejects.toThrow();
+    const refuse = () =>
+      Promise.reject(new BloqueAPIError('approval', { status: 428 }));
+    await expect(store().transfer('key-1', request, refuse)).rejects.toThrow();
+    now = 120 * MINUTE;
+    await expect(
+      store().transfer('key-1', request, async () => 'sent'),
+    ).rejects.toThrow('was not sent again');
+  });
+
+  it('the same funding key with another amount sends nothing', async () => {
+    const calls = backend();
+    await call('create_disposable_card', {
+      sourceUrn: ACC,
+      amount: '5',
+      idempotencyKey: 'card-key-1',
+    });
+    const repeat = await call('transfer', {
+      ...transfer,
+      idempotencyKey: 'card-key-1:fund',
+    });
+    expect(repeat.isError).toBe(true);
+    expect(repeat.text).toContain('already used');
+    expect(writes(calls, '/transfer')).toHaveLength(1);
   });
 });
 

@@ -335,8 +335,9 @@ export class AccountsClient extends BaseClient {
    * Transfer funds between accounts
    *
    * Every transfer carries a `metadata.reference` that identifies it, so a
-   * retry with the same reference never moves funds twice. A caller-given
-   * `metadata.reference` wins; otherwise `options.idempotencyKey` is used, and
+   * retry with the same reference within the hour does not move funds twice.
+   * Later than that, look for it with `movements()` first. A
+   * caller-given `metadata.reference` wins; otherwise `options.idempotencyKey` is used, and
    * failing both the SDK generates one, reused across its own retries.
    *
    * @param params - Transfer parameters
