@@ -181,12 +181,13 @@ Every tool that moves money or creates something billable (transfers, swap order
 - A **new operation** takes a new value, for example a UUID.
 - A **retry** of the same operation, after an error, a lost answer or a restart, takes the same value and the same inputs.
 - The same value with another amount, asset, destination or tool is refused on your machine and nothing is sent.
-- A retried order uses the quote of the first attempt. If it fails because that quote expired (`E_RATE_EXPIRED`), no order was created: start again with a new value.
-- Tools with several steps derive one key per step (`<key>:account`, `<key>:polygon`, `<key>:card`, `<key>:fund`), and do not create again what they already created.
-- A transfer is sent once: repeating the call returns the first result. If that result was lost, it is sent again only during the first 50 minutes. After that the tool stops and asks you to look for it with `list_account_movements`, because the server may no longer recognize the key.
-- If the answer to a creation (a card, an account, a BRE-B key) was lost, retry within the hour. After that, list your accounts first: the retry could create a second one.
+- A retry returns what the first attempt got, without sending it again: the transfer, the order, or the card, account or key it created. Settings a tool already applied to a card are not applied again, so later changes stay.
+- If the answer was lost, it is sent again only during the first 50 minutes; a retried order uses the quote of the first attempt. After that the tool stops. Look before you use a new value: `list_account_movements` for a transfer or an order, `list_cards` or `list_accounts` for a card, account or BRE-B key.
+- The same applies if a retried order or creation is answered with a conflict (409): it may exist already, so look first.
+- If an order fails because its quote expired (`E_RATE_EXPIRED`), no order was created: start again with a new value.
+- Tools with several steps derive one key per step (`<key>:account`, `<key>:polygon`, `<key>:card`, `<key>:fund`). If the funding's answer was lost and the 50 minutes have passed, the error names what was already created: fund that with `fund_card` or `transfer` instead of repeating the whole tool.
 
-To do this the CLI keeps one small file per key in `~/.bloque/operations`, readable only by you. If it cannot write it, it sends nothing.
+To do this the CLI keeps small files in `~/.bloque/operations` (one per key, and one for each step sent under it), readable only by you. They hold the results a retry returns, such as a payment's checkout link. If it cannot write them, it sends nothing.
 
 `bloque payout create` is keyed by its `--payout-ref`: one withdrawal per reference.
 
