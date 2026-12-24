@@ -1607,3 +1607,314 @@ describe('list_orders with many orders', () => {
     expect(nothing).toBeUndefined();
   });
 });
+
+const POCKET_1 = 'did:bloque:account:virtual:pocket-1';
+const POCKET_2 = 'did:bloque:account:virtual:pocket-2';
+
+/**
+ * The backend, where cards report `card.status` (the last one stays) and the
+ * list of pockets is `card.pockets`, or else the pockets made so far.
+ */
+function cardBackend() {
+  const calls = backend();
+  const card = {
+    status: ['active'],
+    pockets: undefined as string[] | undefined,
+  };
+  const made: string[] = [];
+  const answer = globalThis.fetch;
+  globalThis.fetch = (async (to: string | URL, init?: RequestInit) => {
+    const response = await answer(to, init);
+    const url = new URL(String(to));
+    const route = decodeURIComponent(url.pathname);
+    const method = init?.method ?? 'GET';
+    if (method === 'POST' && route === '/api/mediums/virtual') {
+      const body = (await response.clone().json()) as {
+        result: { account: { urn: string } };
+      };
+      made.push(body.result.account.urn);
+    }
+    if (method !== 'GET') return response;
+    if (route === '/api/accounts' && !url.searchParams.get('urn')) {
+      return json(200, {
+        accounts: (card.pockets ?? made).map((urn) => ({
+          urn,
+          medium: 'virtual',
+          ledger_account_id: 'ledger-1',
+          status: 'active',
+          details: {},
+        })),
+      });
+    }
+    if (route.startsWith('/api/accounts/did:bloque:account:card:')) {
+      const body = (await response.json()) as {
+        account: { status: string };
+      };
+      const status =
+        card.status.length > 1 ? card.status.shift() : card.status[0];
+      body.account.status = status as string;
+      return json(200, body);
+    }
+    return response;
+  }) as typeof fetch;
+  return { calls, card };
+}
+
+const FUNDED_CARDS = [
+  ['create_card', { fundFromUrn: ACC, fundAmount: '5' }],
+  ['create_disposable_card', { sourceUrn: ACC, amount: '5' }],
+] as Array<[string, Record<string, unknown>]>;
+
+const NOT_ACTIVE = ['frozen', 'disabled', 'deleted'];
+
+const sends = (calls: Call[]) => writes(calls, '/transfer').length;
+
+describe('a card that is not active', () => {
+  it.each(
+    FUNDED_CARDS.flatMap(([tool, args]) =>
+      NOT_ACTIVE.map((status) => [tool, status, args] as const),
+    ),
+  )(
+    '%s repeated after its card is %s returns it and sends nothing',
+    async (tool, status, args) => {
+      const { calls, card } = cardBackend();
+      const { clock, run } = clocked();
+      const keyed = {
+        ...args,
+        allowedCategories: ['food'],
+        idempotencyKey: 'operation-1',
+      };
+      await run(tool, keyed);
+      expect(sends(calls)).toBe(1);
+      const sent = calls.filter((c) => c.method !== 'GET').length;
+      card.status = [status];
+      clock.now = 24 * 60 * MINUTES;
+      const again = await run(tool, keyed);
+      expect(again.isError).toBeFalsy();
+      const result = JSON.parse(again.text);
+      expect(result.card.status).toBe(status);
+      expect(result.funded).toBe(true);
+      expect(calls.filter((c) => c.method !== 'GET')).toHaveLength(sent);
+    },
+  );
+
+  it.each(
+    FUNDED_CARDS.flatMap(([tool, args]) =>
+      NOT_ACTIVE.map((status) => [tool, status, args] as const),
+    ),
+  )(
+    '%s does not fund a card that is %s on its first run',
+    async (tool, status, args) => {
+      const { calls, card } = cardBackend();
+      card.status = [status];
+      const { text, isError } = await call(tool, {
+        ...args,
+        idempotencyKey: 'operation-1',
+      });
+      expect(isError).toBeFalsy();
+      const result = JSON.parse(text);
+      expect(result.funded).toBe(false);
+      expect(result.notFunded).toContain(status);
+      expect(sends(calls)).toBe(0);
+    },
+  );
+
+  it.each(FUNDED_CARDS)(
+    '%s waits while the card is being created, then funds it',
+    async (tool, args) => {
+      const { calls, card } = cardBackend();
+      card.status = ['creation_in_progress', 'active'];
+      const { text } = await call(tool, {
+        ...args,
+        idempotencyKey: 'operation-1',
+      });
+      expect(JSON.parse(text).funded).toBe(true);
+      expect(sends(calls)).toBe(1);
+    },
+  );
+
+  it('does not say "not funded" when an earlier send got no answer', async () => {
+    const { calls, card } = cardBackend();
+    const failing = failWhen(502, STEP_FAILS.funding);
+    const { run } = clocked();
+    const args = {
+      sourceUrn: ACC,
+      amount: '5',
+      idempotencyKey: 'operation-1',
+    };
+    await run('create_disposable_card', args);
+    failing.on = false;
+    card.status = ['frozen'];
+    const again = await run('create_disposable_card', args);
+    expect(JSON.parse(again.text).notFunded).toContain(
+      'list_account_movements',
+    );
+    expect(sends(calls)).toBe(1);
+  });
+
+  it.each(FUNDED_CARDS)(
+    '%s says repeating will not help when the card could not be created',
+    async (tool, args) => {
+      const { calls, card } = cardBackend();
+      card.status = ['creation_failed'];
+      const { text, isError } = await call(tool, {
+        ...args,
+        idempotencyKey: 'operation-1',
+      });
+      expect(isError).toBe(true);
+      expect(text).toContain(NEW_CARD);
+      expect(text).toContain('could not be created');
+      expect(text).toContain('will not help');
+      expect(text).not.toContain('Repeat this call');
+      expect(sends(calls)).toBe(0);
+    },
+  );
+});
+
+/** The tool call an advice names: `tool (name "value", ...)`. */
+function advised(text: string, tool: 'fund_card' | 'transfer') {
+  const message = JSON.parse(text).message ?? text;
+  const found = message.match(new RegExp(`${tool} \\(([^)]*)\\)`));
+  return Object.fromEntries(
+    [...(found?.[1] ?? '').matchAll(/(\w+) "([^"]*)"/g)].map(
+      ([, name, value]) => [name, value],
+    ),
+  );
+}
+
+describe('funding a card by hand, as advised', () => {
+  it.each(
+    FUNDED_CARDS.flatMap(([tool, args]) =>
+      (['activation', 'settings'] as const).map(
+        (step) => [tool, step, args] as const,
+      ),
+    ),
+  )(
+    '%s after the %s step, then repeated, sends once',
+    async (tool, step, args) => {
+      const { calls } = cardBackend();
+      const failing = failWhen(502, STEP_FAILS[step]);
+      const { run } = clocked();
+      const keyed = {
+        ...args,
+        allowedCategories: ['food'],
+        idempotencyKey: 'operation-1',
+      };
+      const first = await run(tool, keyed);
+      failing.on = false;
+      const by = advised(first.text, 'fund_card');
+      expect(by.idempotencyKey).toBe('operation-1:fund');
+      const hand = await run('fund_card', {
+        ...by,
+        sourceUrn: ACC,
+        amount: '5',
+      });
+      expect(hand.isError).toBeFalsy();
+      const again = await run(tool, keyed);
+      expect(JSON.parse(again.text).funded).toBe(true);
+      expect(sends(calls)).toBe(1);
+    },
+  );
+
+  it('on a given account, a lost funding says to send it to that pocket', async () => {
+    const { card } = cardBackend();
+    card.pockets = [POCKET_1, POCKET_2];
+    failWhen(502, STEP_FAILS.funding);
+    const { text } = await call('create_card', {
+      accountUrn: POCKET_2,
+      fundFromUrn: ACC,
+      fundAmount: '5',
+      idempotencyKey: 'operation-1',
+    });
+    expect(advised(text, 'transfer')).toEqual({
+      destinationUrn: POCKET_2,
+      idempotencyKey: 'operation-1:fund',
+    });
+  });
+
+  it.each(['activation', 'settings'] as const)(
+    'on a given account, after the %s step, funds that pocket',
+    async (step) => {
+      const { calls, card } = cardBackend();
+      card.pockets = [POCKET_1, POCKET_2];
+      const failing = failWhen(502, STEP_FAILS[step]);
+      const { run } = clocked();
+      const args = {
+        accountUrn: POCKET_2,
+        fundFromUrn: ACC,
+        fundAmount: '5',
+        allowedCategories: ['food'],
+        idempotencyKey: 'operation-1',
+      };
+      const first = await run('create_card', args);
+      failing.on = false;
+      const by = advised(first.text, 'transfer');
+      expect(by).toEqual({
+        destinationUrn: POCKET_2,
+        idempotencyKey: 'operation-1:fund',
+      });
+      await run('transfer', { ...by, sourceUrn: ACC, amount: '5' });
+      await run('create_card', args);
+      expect(writes(calls, '/transfer').map((c) => c.url)).toEqual([
+        `/api/accounts/${ACC}/transfer`,
+      ]);
+      expect(writes(calls, '/transfer')[0]?.body).toMatchObject({
+        destination_account_urn: POCKET_2,
+      });
+    },
+  );
+
+  it('an expired approval on a given account hands back a transfer to it', async () => {
+    const { calls, card } = cardBackend();
+    card.pockets = [POCKET_1, POCKET_2];
+    const answer = globalThis.fetch;
+    let asked = false;
+    globalThis.fetch = (async (url: string | URL, init?: RequestInit) => {
+      const response = await answer(url, init);
+      if (asked || !String(url).endsWith('/transfer')) return response;
+      asked = true;
+      return approvalRequired(-1);
+    }) as typeof fetch;
+    const first = await call('create_card', {
+      accountUrn: POCKET_2,
+      fundFromUrn: ACC,
+      fundAmount: '5',
+      idempotencyKey: 'operation-1',
+    });
+    const { fundingApproval } = JSON.parse(first.text);
+    const checked = await call('check_approval', {
+      approvalId: fundingApproval.approvalId,
+    });
+    const { nextStep } = JSON.parse(checked.text);
+    expect(nextStep).toContain('Call transfer with');
+    expect(nextStep).toContain(`destinationUrn "${POCKET_2}"`);
+    expect(sends(calls)).toBe(1);
+  });
+});
+
+describe('after a failed card step', () => {
+  it.each(FUNDED_CARDS)(
+    '%s offers no other way to create a card',
+    async (tool, args) => {
+      backend();
+      const failing = failWhen(502, STEP_FAILS.card);
+      const { run } = clocked();
+      const keyed = { ...args, idempotencyKey: 'operation-1' };
+      const first = await run(tool, keyed);
+      failing.on = false;
+      // The same on a repeat that fails before it gets to the card again.
+      failWhen(
+        502,
+        (method, url) =>
+          method === 'GET' &&
+          decodeURIComponent(url.pathname).includes(':polygon:new-'),
+      );
+      const again = await run(tool, keyed);
+      for (const { isError, text } of [first, again]) {
+        expect(isError).toBe(true);
+        expect(text).not.toContain('create_raw_card');
+      }
+      expect(first.text).toContain('list_cards');
+    },
+  );
+});

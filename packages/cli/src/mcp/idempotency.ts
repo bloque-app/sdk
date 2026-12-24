@@ -34,6 +34,9 @@ export const CREATE_KEY_NOTE =
 export const CARD_SETTINGS_NOTE =
   'Card settings with no result are sent again within the same 50 minutes; after that the tool stops: check the card with get_account.';
 
+/** A failure that no repeat can fix, so none is advised. */
+export class FinalError extends Error {}
+
 /**
  * Runs a step of a workflow. If something was already created under its key,
  * an error says what, and how to go on without creating it again. `run` gets
@@ -53,13 +56,17 @@ export async function afterCreating<T>(
   const early = step === 'account' || step === 'polygon';
   const how =
     early && made.some((m) => m.startsWith('card '))
-      ? 'get_account to check what exists'
+      ? 'check what exists with get_account'
       : finish;
-  const advice = `Already created: ${made.join(', ')}. The ${step} step failed: do not repeat ${tool} with a new idempotencyKey. Repeat this call with the same idempotencyKey, or finish with ${how}.`;
+  const advice = `Already created: ${made.join(', ')}. The ${step} step failed: do not repeat ${tool} with a new idempotencyKey. Repeat this call with the same idempotencyKey, or ${how}.`;
   try {
     return await run(advice);
   } catch (err) {
-    if (err instanceof Error && !err.message.includes(advice)) {
+    if (
+      err instanceof Error &&
+      !(err instanceof FinalError) &&
+      !err.message.includes(advice)
+    ) {
       err.message = `${err.message} ${advice}`;
     }
     throw err;

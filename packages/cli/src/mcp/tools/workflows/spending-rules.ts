@@ -148,7 +148,7 @@ export function registerSpendingRulesWorkflows(
         idempotencyKey,
         'add_spending_category',
         'polygon',
-        `create_polygon_account (ledgerId "${pocket.ledgerId}"), once list_accounts does not show it`,
+        `finish with create_polygon_account (ledgerId "${pocket.ledgerId}"), once list_accounts does not show it`,
         (advice) =>
           operations.once(
             idempotencyKey,
@@ -169,7 +169,7 @@ export function registerSpendingRulesWorkflows(
         idempotencyKey,
         'add_spending_category',
         'settings',
-        `update_card_metadata so that card ${cardUrn} routes to it (check with get_account first), then transfer (idempotencyKey "${idempotencyKey}:fund") if it needs funds`,
+        `finish with update_card_metadata so that card ${cardUrn} routes to it (check with get_account first), then transfer (idempotencyKey "${idempotencyKey}:fund") if it needs funds`,
         (advice) =>
           operations.once(
             idempotencyKey,
@@ -226,7 +226,7 @@ export function registerSpendingRulesWorkflows(
               idempotencyKey,
               'add_spending_category',
               'funding',
-              `transfer (destinationUrn "${pocket.urn}", idempotencyKey "${idempotencyKey}:fund"); if that stops too and list_account_movements does not show the transfer, with a new one`,
+              `finish with transfer (destinationUrn "${pocket.urn}", idempotencyKey "${idempotencyKey}:fund"); if that stops too and list_account_movements does not show the transfer, with a new one`,
               (advice) =>
                 operations.transfer(
                   `${idempotencyKey}:fund`,

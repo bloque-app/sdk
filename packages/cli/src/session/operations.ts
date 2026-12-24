@@ -216,6 +216,13 @@ export class OperationStore {
     return record.saved as S;
   }
 
+  /** Whether something was sent, and whether its result is known. */
+  sent(step: Step, key: string): 'done' | 'unknown' | undefined {
+    const record = this.read<Sent>(`${step} ${key}`);
+    if (!record) return undefined;
+    return record.result === undefined ? 'unknown' : 'done';
+  }
+
   /** What was already created under a key, as `<step> <urn>`. */
   made(key: string): string[] {
     return ['account', 'polygon', 'card'].flatMap((step) => {

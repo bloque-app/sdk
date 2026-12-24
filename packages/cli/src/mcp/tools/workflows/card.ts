@@ -20,6 +20,7 @@ import {
   afterCreating,
   CARD_SETTINGS_NOTE,
   CREATE_KEY_NOTE,
+  FinalError,
   idempotencyKeyInput,
 } from '../../idempotency.ts';
 import type { BloqueClients } from '../../types.ts';
@@ -64,8 +65,11 @@ export function matchDomain(domain: string, allowedWebsites: unknown): boolean {
   });
 }
 
-/** Waits for a new card, and returns it once it is active. */
-async function pollUntilActive(
+/**
+ * Waits for a card that is still being created, and returns it in whatever
+ * status it ends up.
+ */
+async function waitForCard(
   clients: BloqueClients,
   urn: string,
   timeoutMs = 60_000,
@@ -74,16 +78,24 @@ async function pollUntilActive(
   const deadline = Date.now() + timeoutMs;
   for (;;) {
     const card: any = await clients.accounts.get(urn);
-    if (card.status === 'active') return card;
     if (card.status === 'creation_failed') {
-      throw new Error(`Card creation failed: ${urn}`);
+      throw new FinalError(
+        `The card ${urn} could not be created: repeating this call will not help, and it cannot be funded.`,
+      );
     }
+    if (card.status !== 'creation_in_progress') return card;
     if (Date.now() >= deadline) {
       throw new Error(`The card is not active yet: ${urn}`);
     }
     await new Promise((r) => setTimeout(r, intervalMs));
   }
 }
+
+/** Why a card was not funded, when its status is what stopped it. */
+const notFunded = (status: string, sent: 'unknown' | undefined) =>
+  sent
+    ? `The card is ${status}, so the funding was not sent again. Its earlier result is not known: check list_account_movements.`
+    : `The card is ${status}, so it was not funded.`;
 
 export function registerCardWorkflows(
   server: McpServer,
@@ -93,7 +105,7 @@ export function registerCardWorkflows(
   server.registerTool(
     'create_card',
     {
-      description: `Create a card for spending. If accountUrn is provided, the card is attached to that existing account (sharing its balance). If accountUrn is omitted, a new account (pocket + polygon) is created automatically. Optionally restrict to merchant categories using allowedCategories (e.g. 'food', 'transport', 'ads') or allowedMccs (raw MCC codes). Optionally fund the backing account on creation. If funding needs the account owner's passkey approval, the card is still created and fundingApproval carries the approvalUrl and approvalId (see check_approval); if that approval expires or is rejected, repeat only the funding step as fundingApproval.nextStep says, never this whole call. ${CREATE_KEY_NOTE} ${CARD_SETTINGS_NOTE} ${APPROVAL_LINK_RULE}`,
+      description: `Create a card for spending. If accountUrn is provided, the card is attached to that existing account (sharing its balance). If accountUrn is omitted, a new account (pocket + polygon) is created automatically. Optionally restrict to merchant categories using allowedCategories (e.g. 'food', 'transport', 'ads') or allowedMccs (raw MCC codes). Optionally fund the backing account on creation. If funding needs the account owner's passkey approval, the card is still created and fundingApproval carries the approvalUrl and approvalId (see check_approval); if that approval expires or is rejected, repeat only the funding step as fundingApproval.nextStep says, never this whole call. A card is funded only while it is active; otherwise notFunded says why. ${CREATE_KEY_NOTE} ${CARD_SETTINGS_NOTE} ${APPROVAL_LINK_RULE}`,
       inputSchema: {
         name: z.string().optional().default('Card'),
         accountUrn: z.string().optional(),
@@ -179,7 +191,7 @@ export function registerCardWorkflows(
             idempotencyKey,
             'create_card',
             'account',
-            'get_account to check what exists',
+            'check what exists with get_account',
             () =>
               Promise.all([
                 clients.accounts.get(accountUrn),
@@ -200,7 +212,7 @@ export function registerCardWorkflows(
             idempotencyKey,
             'create_card',
             'account',
-            'get_account to check what exists',
+            'check what exists with get_account',
             (advice) =>
               operations.once(
                 idempotencyKey,
@@ -219,7 +231,7 @@ export function registerCardWorkflows(
             idempotencyKey,
             'create_card',
             'polygon',
-            `create_polygon_account and create_raw_card (ledgerId "${pocket.ledgerId}"), once list_accounts does not show them`,
+            `finish with create_polygon_account (ledgerId "${pocket.ledgerId}"), once list_accounts does not show it`,
             (advice) =>
               operations.once(
                 idempotencyKey,
@@ -247,7 +259,7 @@ export function registerCardWorkflows(
           idempotencyKey,
           'create_card',
           'card',
-          `create_raw_card (ledgerId "${ledgerId}"), once list_cards does not show the card`,
+          'check with list_cards whether the card exists',
           (advice) =>
             operations.once(
               idempotencyKey,
@@ -262,13 +274,18 @@ export function registerCardWorkflows(
               advice,
             ),
         );
+        const fundKey = `${idempotencyKey}:fund`;
+        // fund_card may pick another pocket of a ledger that was given.
+        const fundHow = accountUrn
+          ? `transfer (destinationUrn "${virtualAccount.urn}", idempotencyKey "${fundKey}")`
+          : `fund_card (cardUrn "${made.urn}", idempotencyKey "${fundKey}")`;
         const card = await afterCreating(
           operations,
           idempotencyKey,
           'create_card',
           'activation',
-          'get_account to check it, then update_card_metadata and fund_card as needed',
-          () => pollUntilActive(clients, made.urn),
+          `finish with update_card_metadata (check the card with get_account first), then ${fundHow} if it needs funds`,
+          () => waitForCard(clients, made.urn),
         );
 
         const mccs = resolveMccs(allowedCategories, allowedMccs);
@@ -292,7 +309,7 @@ export function registerCardWorkflows(
             idempotencyKey,
             'create_card',
             'settings',
-            `update_card_metadata (check the card with get_account first), then fund_card (idempotencyKey "${idempotencyKey}:fund") if it needs funds`,
+            `finish with update_card_metadata (check the card with get_account first), then ${fundHow} if it needs funds`,
             (advice) =>
               operations.once(
                 idempotencyKey,
@@ -309,7 +326,11 @@ export function registerCardWorkflows(
         }
 
         let funding: ApprovalOutcome<TransferResult> | undefined;
-        if (fundFromUrn && fundAmount) {
+        const funds = !!(fundFromUrn && fundAmount);
+        const sent = operations.sent('transfer', fundKey);
+        // A result already saved is returned whatever the card's status.
+        const blocked = funds && card.status !== 'active' && sent !== 'done';
+        if (fundFromUrn && fundAmount && !blocked) {
           const { amount: rawAmount, asset } = toRaw(fundAmount, currency);
           funding = await runWithApproval(
             extra,
@@ -320,7 +341,7 @@ export function registerCardWorkflows(
                 idempotencyKey,
                 'create_card',
                 'funding',
-                `fund_card (cardUrn "${card.urn}", idempotencyKey "${idempotencyKey}:fund"); if that stops too and list_account_movements does not show the transfer, with a new one`,
+                `finish with ${fundHow}; if that stops too and list_account_movements does not show the transfer, with a new one`,
                 (advice) =>
                   operations.transfer(
                     `${idempotencyKey}:fund`,
@@ -345,13 +366,17 @@ export function registerCardWorkflows(
               ),
             {
               repeatWith: repeatStepWith(
-                'fund_card',
+                accountUrn ? 'transfer' : 'fund_card',
                 {
-                  cardUrn: card.urn,
-                  sourceUrn: fundFromUrn,
+                  ...(accountUrn
+                    ? {
+                        sourceUrn: fundFromUrn,
+                        destinationUrn: virtualAccount.urn,
+                      }
+                    : { cardUrn: card.urn, sourceUrn: fundFromUrn }),
                   amount: fundAmount,
                   currency,
-                  idempotencyKey: `${idempotencyKey}:fund`,
+                  idempotencyKey: fundKey,
                 },
                 `Card ${card.urn} was already created`,
               ),
@@ -373,6 +398,7 @@ export function registerCardWorkflows(
           funded: !!transferResult,
           transferResult,
           fundingApproval: approval,
+          notFunded: blocked ? notFunded(card.status, sent) : undefined,
         };
         mcpDebug('create_card success', {
           cardUrn: card.urn,
@@ -390,7 +416,7 @@ export function registerCardWorkflows(
   server.registerTool(
     'create_disposable_card',
     {
-      description: `Create a one-time disposable card with an exact funded amount. Creates an isolated account + card, funds it with the exact amount, so the card can never be charged more. Perfect for untrusted online purchases. Call disable_card after use. If funding needs the account owner's passkey approval, the card is still created (unfunded) and fundingApproval carries the approvalUrl and approvalId (see check_approval); if that approval expires or is rejected, repeat only the funding step as fundingApproval.nextStep says, never this whole call. ${CREATE_KEY_NOTE} ${CARD_SETTINGS_NOTE} ${APPROVAL_LINK_RULE}`,
+      description: `Create a one-time disposable card with an exact funded amount. Creates an isolated account + card, funds it with the exact amount, so the card can never be charged more. Perfect for untrusted online purchases. Call disable_card after use. If funding needs the account owner's passkey approval, the card is still created (unfunded) and fundingApproval carries the approvalUrl and approvalId (see check_approval); if that approval expires or is rejected, repeat only the funding step as fundingApproval.nextStep says, never this whole call. A card is funded only while it is active; otherwise notFunded says why. ${CREATE_KEY_NOTE} ${CARD_SETTINGS_NOTE} ${APPROVAL_LINK_RULE}`,
       inputSchema: {
         name: z.string().optional().default('Disposable Card'),
         sourceUrn: z.string(),
@@ -460,7 +486,7 @@ export function registerCardWorkflows(
           idempotencyKey,
           'create_disposable_card',
           'account',
-          'get_account to check what exists',
+          'check what exists with get_account',
           (advice) =>
             operations.once(
               idempotencyKey,
@@ -479,7 +505,7 @@ export function registerCardWorkflows(
           idempotencyKey,
           'create_disposable_card',
           'polygon',
-          `create_polygon_account and create_raw_card (ledgerId "${pocket.ledgerId}"), once list_accounts does not show them`,
+          `finish with create_polygon_account (ledgerId "${pocket.ledgerId}"), once list_accounts does not show it`,
           (advice) =>
             operations.once(
               idempotencyKey,
@@ -498,7 +524,7 @@ export function registerCardWorkflows(
           idempotencyKey,
           'create_disposable_card',
           'card',
-          `create_raw_card (ledgerId "${pocket.ledgerId}"), once list_cards does not show the card`,
+          'check with list_cards whether the card exists',
           (advice) =>
             operations.once(
               idempotencyKey,
@@ -518,8 +544,8 @@ export function registerCardWorkflows(
           idempotencyKey,
           'create_disposable_card',
           'activation',
-          'get_account to check it, then update_card_metadata and fund_card as needed',
-          () => pollUntilActive(clients, made.urn),
+          `finish with update_card_metadata (check the card with get_account first), then fund_card (cardUrn "${made.urn}", idempotencyKey "${idempotencyKey}:fund") if it needs funds`,
+          () => waitForCard(clients, made.urn),
         );
 
         const mccs = resolveMccs(allowedCategories, allowedMccs);
@@ -543,7 +569,7 @@ export function registerCardWorkflows(
             idempotencyKey,
             'create_disposable_card',
             'settings',
-            `update_card_metadata (check the card with get_account first), then fund_card (idempotencyKey "${idempotencyKey}:fund") if it needs funds`,
+            `finish with update_card_metadata (check the card with get_account first), then fund_card (cardUrn "${card.urn}", idempotencyKey "${idempotencyKey}:fund") if it needs funds`,
             (advice) =>
               operations.once(
                 idempotencyKey,
@@ -560,52 +586,58 @@ export function registerCardWorkflows(
         }
 
         const { amount: rawAmount, asset } = toRaw(amount, currency);
-        const funding = await runWithApproval(
-          extra,
-          `Fund disposable card ${card.urn} (account ${pocket.urn}) with ${amount} ${currency} from ${sourceUrn}`,
-          (approval) =>
-            afterCreating(
-              operations,
-              idempotencyKey,
-              'create_disposable_card',
-              'funding',
-              `fund_card (cardUrn "${card.urn}", idempotencyKey "${idempotencyKey}:fund"); if that stops too and list_account_movements does not show the transfer, with a new one`,
-              (advice) =>
-                operations.transfer(
-                  `${idempotencyKey}:fund`,
-                  {
-                    sourceUrn,
-                    destinationUrn: pocket.urn,
-                    amount: rawAmount,
-                    asset: asset as SupportedAsset,
-                  },
-                  () =>
-                    clients.accounts.transfer(
-                      {
-                        sourceUrn,
-                        destinationUrn: pocket.urn,
-                        amount: rawAmount,
-                        asset: asset as SupportedAsset,
-                      },
-                      { idempotencyKey: `${idempotencyKey}:fund`, approval },
-                    ),
-                  advice,
-                ),
-            ),
-          {
-            repeatWith: repeatStepWith(
-              'fund_card',
-              {
-                cardUrn: card.urn,
-                sourceUrn,
-                amount,
-                currency,
-                idempotencyKey: `${idempotencyKey}:fund`,
-              },
-              `Disposable card ${card.urn} was already created`,
-            ),
-          },
-        );
+        const sent = operations.sent('transfer', `${idempotencyKey}:fund`);
+        // A result already saved is returned whatever the card's status.
+        const blocked = card.status !== 'active' && sent !== 'done';
+        let funding: ApprovalOutcome<TransferResult> | undefined;
+        if (!blocked) {
+          funding = await runWithApproval(
+            extra,
+            `Fund disposable card ${card.urn} (account ${pocket.urn}) with ${amount} ${currency} from ${sourceUrn}`,
+            (approval) =>
+              afterCreating(
+                operations,
+                idempotencyKey,
+                'create_disposable_card',
+                'funding',
+                `finish with fund_card (cardUrn "${card.urn}", idempotencyKey "${idempotencyKey}:fund"); if that stops too and list_account_movements does not show the transfer, with a new one`,
+                (advice) =>
+                  operations.transfer(
+                    `${idempotencyKey}:fund`,
+                    {
+                      sourceUrn,
+                      destinationUrn: pocket.urn,
+                      amount: rawAmount,
+                      asset: asset as SupportedAsset,
+                    },
+                    () =>
+                      clients.accounts.transfer(
+                        {
+                          sourceUrn,
+                          destinationUrn: pocket.urn,
+                          amount: rawAmount,
+                          asset: asset as SupportedAsset,
+                        },
+                        { idempotencyKey: `${idempotencyKey}:fund`, approval },
+                      ),
+                    advice,
+                  ),
+              ),
+            {
+              repeatWith: repeatStepWith(
+                'fund_card',
+                {
+                  cardUrn: card.urn,
+                  sourceUrn,
+                  amount,
+                  currency,
+                  idempotencyKey: `${idempotencyKey}:fund`,
+                },
+                `Disposable card ${card.urn} was already created`,
+              ),
+            },
+          );
+        }
         const { result: transferResult, approval } = splitOutcome(funding);
 
         const result = {
@@ -625,6 +657,7 @@ export function registerCardWorkflows(
           funded: !!transferResult,
           transferResult,
           fundingApproval: approval,
+          notFunded: blocked ? notFunded(card.status, sent) : undefined,
         };
         mcpDebug('create_disposable_card success', {
           cardUrn: card.urn,

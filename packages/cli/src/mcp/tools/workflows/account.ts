@@ -63,7 +63,7 @@ export function registerAccountWorkflows(
         idempotencyKey,
         'create_account',
         'polygon',
-        `create_polygon_account (ledgerId "${pocket.ledgerId}"), once list_accounts does not show it`,
+        `finish with create_polygon_account (ledgerId "${pocket.ledgerId}"), once list_accounts does not show it`,
         (advice) =>
           operations.once(
             idempotencyKey,
@@ -90,7 +90,7 @@ export function registerAccountWorkflows(
               idempotencyKey,
               'create_account',
               'funding',
-              `transfer (destinationUrn "${pocket.urn}", idempotencyKey "${idempotencyKey}:fund"); if that stops too and list_account_movements does not show the transfer, with a new one`,
+              `finish with transfer (destinationUrn "${pocket.urn}", idempotencyKey "${idempotencyKey}:fund"); if that stops too and list_account_movements does not show the transfer, with a new one`,
               (advice) =>
                 operations.transfer(
                   `${idempotencyKey}:fund`,
