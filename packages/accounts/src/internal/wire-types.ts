@@ -353,13 +353,13 @@ export interface Us2Details {
 
 /**
  * @internal
- * External US bank linkage details (Brale/Plaid).
+ * External US bank linkage details.
  */
 /**
  * @internal
- * Postal address on a Brale offchain bank address. Mirrors the
+ * Postal address of a linked bank. Mirrors the
  * `ExternalUsBankBankAddress` shape on the mediums service. Strings may be
- * empty when Brale has not yet populated the field server-side.
+ * empty when the server has not yet populated the field.
  */
 export interface ExternalUsBankBankAddressWire {
   street_line_1: string;
@@ -376,17 +376,17 @@ export interface ExternalUsBankDetails {
   brale_account_id?: string;
   brale_address_id?: string;
   link_token?: string;
-  /** ISO 8601 expiration of `link_token`, as reported by Brale. */
+  /** ISO 8601 expiration of `link_token`, as reported by the server. */
   link_token_expiration?: string;
   /**
-   * Fully-qualified URL of the mediums-hosted Plaid Link page. Present when
-   * the server has minted a short-lived `plaid-link` JWT for this pending
+   * Fully-qualified URL of the hosted bank-linking page. Present when
+   * the server has minted a short-lived JWT for this pending
    * account. Open it in a browser to complete linking without embedding
-   * Plaid Link in the caller's frontend.
+   * the widget in the caller's frontend.
    */
   link_url?: string;
   /**
-   * Short-lived JWT for the hosted Plaid Link page (same scope as the link
+   * Short-lived JWT for the hosted bank-linking page (same scope as the link
    * flow). Only set when `link_status === 'pending_link'` and the server
    * issues a token.
    */
@@ -395,12 +395,12 @@ export interface ExternalUsBankDetails {
   bank_name?: string;
   failure_reason?: string;
 
-  // ── Brale address enrichment (populated post-link via GET addresses) ──────
-  /** Beneficiary / account holder name on the Brale address. */
+  // ── Bank address enrichment (populated after linking) ──────
+  /** Beneficiary / account holder name on the bank address. */
   owner?: string;
   /** ABA routing number for the linked bank. */
   routing_number?: string;
-  /** Account number (masked by Brale for Plaid-linked addresses). */
+  /** Account number (masked for linked banks). */
   account_number?: string;
   /** Bank account type. */
   account_type?: 'checking' | 'savings';
@@ -408,11 +408,11 @@ export interface ExternalUsBankDetails {
   bank_address?: ExternalUsBankBankAddressWire;
   /** Beneficiary's mailing address. */
   beneficiary_address?: ExternalUsBankBankAddressWire;
-  /** Transfer rails enabled on this Brale address (e.g. `ach_debit`, `rtp_credit`). */
+  /** Transfer rails enabled on this bank address (e.g. `ach_debit`, `rtp_credit`). */
   transfer_types?: string[];
-  /** Whether the linked Plaid item needs re-authentication. */
+  /** Whether the linked bank needs re-authentication. */
   needs_update?: boolean;
-  /** ISO 8601 timestamp of the last Brale-side update. */
+  /** ISO 8601 timestamp of the last update. */
   last_updated?: string;
 }
 

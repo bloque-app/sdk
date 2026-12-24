@@ -33,7 +33,7 @@ export function registerTopupWorkflows(
         userLegalId: z.string(),
         fullName: z.string(),
         phoneNumber: z.string().optional(),
-        // Required for every PSE payment regardless of gateway — the order
+        // Required for every PSE payment — the order
         // is rejected up front without it.
         redirectUrl: z.string(),
         webhookUrl: z.string().optional(),

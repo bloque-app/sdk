@@ -109,15 +109,15 @@ export function mapExternalUsBankAccountFromWire(
 
 export class ExternalUsBankClient extends BaseClient {
   /**
-   * Start the Plaid linkage flow.
+   * Start the bank-linking flow.
    *
    * Two ways to finish linking:
    * - **Hosted page** — pass `returnUrl` (and optionally `state`). The
    *   response includes `details.linkUrl`; open it in a browser and the
-   *   page exchanges the Plaid `public_token` on behalf of the user, then
+   *   page exchanges the `public_token` on behalf of the user, then
    *   redirects to `returnUrl?status=…&state=…`. Zero frontend code.
-   * - **Embedded Plaid Link** — omit `returnUrl`. Use `details.linkToken`
-   *   to drive Plaid Link in your own frontend, then call
+   * - **Embedded** — omit `returnUrl`. Use `details.linkToken` to drive the
+   *   bank-linking widget in your own frontend, then call
    *   {@link ExternalUsBankClient.exchangePublicToken} from your backend.
    */
   async create(
@@ -158,9 +158,9 @@ export class ExternalUsBankClient extends BaseClient {
   }
 
   /**
-   * Finish the Plaid linkage flow by exchanging the Plaid `public_token`.
+   * Finish the bank-linking flow by exchanging the widget's `public_token`.
    *
-   * Only needed when you drove Plaid Link yourself. If the user completed
+   * Only needed when you drove the widget yourself. If the user completed
    * linking through the hosted page (`details.linkUrl`), the server already
    * exchanged the token on redirect — call {@link AccountsClient.get} on the
    * URN to read the final state instead.
@@ -192,7 +192,7 @@ export class ExternalUsBankClient extends BaseClient {
   }
 
   /**
-   * Pull funds from a linked US bank via Brale ACH debit.
+   * Pull funds from a linked US bank via ACH debit.
    *
    * Proactively initiates an ACH debit from the user's linked bank account.
    * Omit `chain` (or pass `'kusama'`) to swap the proceeds to DUSD on Kusama
@@ -200,8 +200,8 @@ export class ExternalUsBankClient extends BaseClient {
    * the linked bank URN. Pass `chain: 'base'` with `walletAddress` to receive
    * USDC on Base at that 0x instead — no ledger account is required.
    *
-   * The account must already be in `linkStatus === 'active'` — i.e. Plaid
-   * Link has finished and the `public_token` has been exchanged (either via
+   * The account must already be in `linkStatus === 'active'` — i.e. linking
+   * has finished and the `public_token` has been exchanged (either via
    * the hosted page redirect or {@link ExternalUsBankClient.exchangePublicToken}).
    *
    * The returned `orderSig` is the stable handle for the swap; use it to
