@@ -1,5 +1,7 @@
+import { BloqueError, type ErrorNext } from '@bloque/sdk-core';
+
 /** Base of every error the rutent intake client throws. */
-export class RutentError extends Error {
+export class RutentError extends BloqueError {
   override readonly name: string = 'RutentError';
 }
 
@@ -9,9 +11,24 @@ export class RutentMalformedRequestError extends RutentError {
   readonly status = 400;
   readonly detail: string;
   constructor(call: string, detail: string) {
-    super(`rutent refused the ${call} call as malformed`);
+    super(`rutent refused the ${call} call as malformed`, {
+      next: 'fix',
+      response: detail,
+    });
     this.detail = detail;
   }
+}
+
+/**
+ * `told` only reads. After any other call whether it was carried out is not
+ * known. `any` is a setup fault: nothing was sent.
+ */
+function transportNext(call: string, status?: number): ErrorNext {
+  if (call === 'any') return 'fix';
+  if (call !== 'told') return 'look';
+  return status !== undefined && status >= 400 && status < 500 && status !== 429
+    ? 'fix'
+    : 'retry';
 }
 
 /** The call did not reach rutent's answer: network failure, 5xx, bad body. */
@@ -19,7 +36,9 @@ export class RutentTransportError extends RutentError {
   override readonly name = 'RutentTransportError';
   readonly status?: number;
   constructor(call: string, message: string, status?: number) {
-    super(`rutent ${call} call failed: ${message}`);
+    super(`rutent ${call} call failed: ${message}`, {
+      next: transportNext(call, status),
+    });
     this.status = status;
   }
 }
@@ -28,7 +47,9 @@ export class RutentTransportError extends RutentError {
 export class RutentUnavailableError extends RutentError {
   override readonly name = 'RutentUnavailableError';
   constructor(call: string) {
-    super(`rutent was unavailable for the ${call} call; send it again`);
+    super(`rutent was unavailable for the ${call} call; send it again`, {
+      next: 'retry',
+    });
   }
 }
 
@@ -37,7 +58,7 @@ export class RutentSessionRefusedError extends RutentError {
   override readonly name = 'RutentSessionRefusedError';
   readonly why: string;
   constructor(why: string) {
-    super(`rutent opened no session: ${why}`);
+    super(`rutent opened no session: ${why}`, { next: 'fix', code: why });
     this.why = why;
   }
 }
@@ -47,7 +68,7 @@ export class RutentRefusedError extends RutentError {
   override readonly name = 'RutentRefusedError';
   readonly refusal: string;
   constructor(refusal: string) {
-    super(`rutent refused: ${refusal}`);
+    super(`rutent refused: ${refusal}`, { next: 'fix', code: refusal });
     this.refusal = refusal;
   }
 }
@@ -57,7 +78,7 @@ export class RutentOrderWaitingError extends RutentError {
   override readonly name = 'RutentOrderWaitingError';
   readonly wait: string;
   constructor(wait: string) {
-    super(`rutent order is waiting: ${wait}`);
+    super(`rutent order is waiting: ${wait}`, { code: wait });
     this.wait = wait;
   }
 }
@@ -75,7 +96,9 @@ export class RutentNotToldError extends RutentError {
     reason: string,
     extra?: { order?: string; refusal?: string },
   ) {
-    super(`rutent told nothing for the ${call} call: ${reason}`);
+    super(`rutent told nothing for the ${call} call: ${reason}`, {
+      code: reason,
+    });
     this.reason = reason;
     this.order = extra?.order;
     this.refusal = extra?.refusal;

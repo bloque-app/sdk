@@ -431,6 +431,10 @@ export interface RequestOptions<U = unknown> {
   timeout?: number;
   /** @internal Bypass the auto-exchange guard to prevent recursion. */
   _skipExchange?: boolean;
+  /** @internal A POST that changes nothing, so repeating it is harmless. */
+  _reading?: boolean;
+  /** @internal The `Idempotency-Key` header was made by the SDK. */
+  _automaticKey?: boolean;
   /**
    * Overrides the SDK's configured auth strategy for this single request,
    * sending this value verbatim as the `Authorization` header instead of
@@ -448,11 +452,5 @@ export interface RequestOptions<U = unknown> {
 
 export interface BloqueResponse<T> {
   data?: T;
-  error?: BloqueError;
-}
-
-export interface BloqueError {
-  message: string;
-  code?: string;
-  status?: number;
+  error?: { message: string; code?: string; status?: number };
 }

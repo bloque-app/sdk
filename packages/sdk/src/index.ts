@@ -16,6 +16,7 @@ export {
 } from '@bloque/sdk-compliance';
 export type {
   BloqueSDKConfig,
+  ErrorNext,
   OperationApprovalOptions,
   OperationApprovalSummary,
   PendingApproval,
@@ -35,6 +36,7 @@ export {
   BloqueApprovalUnavailableError,
   BloqueAuthenticationError,
   BloqueConfigError,
+  BloqueError,
   BloqueInsufficientFundsError,
   BloqueNetworkError,
   BloqueNotFoundError,

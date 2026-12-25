@@ -402,6 +402,7 @@ export class AccountsClient extends BaseClient {
         ...options,
         idempotencyKey: options?.idempotencyKey || reference,
       }),
+      _automaticKey: !options?.idempotencyKey && reference !== callerReference,
     });
 
     return {
