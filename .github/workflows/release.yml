@@ -8,23 +8,70 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
-  id-token: write
+  contents: read
 
 jobs:
-  release:
+  # Runs the packages' dependencies, so it gets no secret and can't publish.
+  build:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
-          fetch-depth: 0
+          persist-credentials: false
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.5.0
+          no-cache: true
           registries: 'https://registry.npmjs.org/'
+
+      - name: Setup Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: Install packages
+        run: bun install --frozen-lockfile
+
+      - name: Build code
+        run: bun run build:sdk-only
+
+      - name: Typecheck
+        run: bun run --filter '*' typecheck
+
+      - name: Test
+        run: bun test
+
+      - name: Upload the built packages
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: sdk-dist
+          path: |
+            packages/*/dist
+            !packages/cli/dist
+          if-no-files-found: error
+
+  # Installs no dependency: the release scripts only use Bun, Node and npm.
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.5.0
+          no-cache: true
 
       # npm trusted publishing (OIDC, provenance) needs npm >= 11.5: Node 24's npm.
       - name: Setup Node.js
@@ -32,12 +79,19 @@ jobs:
         with:
           node-version: 24
           registry-url: https://registry.npmjs.org
+          package-manager-cache: false
 
-      - name: Install packages
-        run: bun install --frozen-lockfile
+      - name: Download the built packages
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: sdk-dist
+          path: packages
 
-      - name: Build code
-        run: bun run build:sdk-only
+      - name: Check that every package is there
+        run: |
+          for package in core orgs compliance accounts identity agents swap sdk; do
+            test -s "packages/$package/dist/index.js"
+          done
 
       - name: Publish Packages
         env:
