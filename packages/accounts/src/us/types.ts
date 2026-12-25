@@ -177,7 +177,7 @@ export interface GetTosLinkParams {
 export interface TosLinkResult {
   /**
    * URL to redirect user to accept terms of service
-   * @example "https://dashboard.bridge.xyz/accept-terms-of-service?session_token=4d5d8c45-9feb-422a-bb5e-0fd32e3b3c53"
+   * @example "https://example.com/accept-terms-of-service?session_token=4d5d8c45-9feb-422a-bb5e-0fd32e3b3c53"
    */
   url: string;
 }

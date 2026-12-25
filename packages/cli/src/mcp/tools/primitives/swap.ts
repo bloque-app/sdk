@@ -1,15 +1,26 @@
-import { randomUUID } from 'node:crypto';
 import type { SupportedBank } from '@bloque/sdk';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod/v4';
+import {
+  type OperationStore,
+  operationStore,
+} from '../../../session/operations.ts';
 import {
   APPROVAL_TOOL_NOTE,
   approvalToolResult,
   runWithApproval,
 } from '../../approvals.ts';
+import { idempotencyKeyInput, ORDER_KEY_NOTE } from '../../idempotency.ts';
 import type { BloqueClients } from '../../types.ts';
 
-export function registerSwapTools(server: McpServer, clients: BloqueClients) {
+/** How many orders `list_orders` shows. */
+const MAX_ORDERS = 50;
+
+export function registerSwapTools(
+  server: McpServer,
+  clients: BloqueClients,
+  operations: OperationStore = operationStore,
+) {
   server.registerTool(
     'find_rates',
     {
@@ -33,6 +44,44 @@ export function registerSwapTools(server: McpServer, clients: BloqueClients) {
   );
 
   server.registerTool(
+    'list_orders',
+    {
+      description:
+        'List your swap orders (PSE top-ups, bank cash-outs, BRE-B payouts) newest first and at most 50, with their status and amounts in smallest units. Use it to check whether an order exists before creating another one.',
+    },
+    async () => {
+      const { orders } = await clients.swap.listOrders();
+      // Newest first; an order without a date goes last.
+      const time = (at: string) => Date.parse(at) || 0;
+      const newest = [...orders].sort(
+        (a, b) => time(b.createdAt) - time(a.createdAt),
+      );
+      const left = newest.length - MAX_ORDERS;
+      const result = newest.slice(0, MAX_ORDERS).map((order) => ({
+        id: order.id,
+        status: order.status,
+        fromAsset: order.fromAsset,
+        toAsset: order.toAsset,
+        fromMedium: order.fromMedium,
+        toMedium: order.toMedium,
+        fromAmount: order.fromAmount,
+        toAmount: order.toAmount,
+        createdAt: order.createdAt,
+      }));
+      const content = [
+        { type: 'text' as const, text: JSON.stringify(result, null, 2) },
+      ];
+      if (left > 0) {
+        content.push({
+          type: 'text',
+          text: `${left} more orders, older than these, were left out.`,
+        });
+      }
+      return { content };
+    },
+  );
+
+  server.registerTool(
     'list_pse_banks',
     {
       description:
@@ -49,7 +98,7 @@ export function registerSwapTools(server: McpServer, clients: BloqueClients) {
   server.registerTool(
     'create_pse_order',
     {
-      description: `Low-level: create a PSE swap order to convert COP into DUSD. For a simpler flow, use 'topup_via_pse' workflow. ${APPROVAL_TOOL_NOTE}`,
+      description: `Low-level: create a PSE swap order to convert COP into DUSD. For a simpler flow, use 'topup_via_pse' workflow. ${ORDER_KEY_NOTE} ${APPROVAL_TOOL_NOTE}`,
       inputSchema: {
         rateSig: z.string(),
         toMedium: z.string(),
@@ -63,14 +112,16 @@ export function registerSwapTools(server: McpServer, clients: BloqueClients) {
         userLegalId: z.string(),
         fullName: z.string(),
         phoneNumber: z.string().optional(),
-        // Required for every PSE payment regardless of gateway — the order
+        // Required for every PSE payment — the order
         // is rejected up front without it.
         redirectUrl: z.string(),
         webhookUrl: z.string().optional(),
+        idempotencyKey: idempotencyKeyInput,
       },
     },
     async (
       {
+        idempotencyKey,
         rateSig,
         toMedium,
         amountSrc,
@@ -88,30 +139,51 @@ export function registerSwapTools(server: McpServer, clients: BloqueClients) {
       },
       extra,
     ) => {
-      const idempotencyKey = randomUUID();
+      const saved = await operations.claim(
+        idempotencyKey,
+        'create_pse_order',
+        {
+          toMedium,
+          amountSrc,
+          amountDst,
+          depositUrn,
+          bankCode,
+          userType,
+          customerEmail,
+          userLegalIdType,
+          userLegalId,
+          fullName,
+          phoneNumber,
+          redirectUrl,
+          webhookUrl,
+        },
+        async () => ({ rateSig }),
+      );
       const outcome = await runWithApproval(
         extra,
         `PSE order: ${amountSrc ?? amountDst} into ${depositUrn}`,
         (approval) =>
-          clients.swap.pse.create(
-            {
-              rateSig,
-              toMedium,
-              webhookUrl,
-              amountSrc,
-              amountDst,
-              depositInformation: { urn: depositUrn },
-              args: {
-                bankCode,
-                userType,
-                customerEmail,
-                userLegalIdType,
-                userLegalId,
-                customerData: { fullName, phoneNumber: phoneNumber ?? '' },
-                redirectUrl,
+          operations.order(idempotencyKey, () =>
+            clients.swap.pse.create(
+              {
+                rateSig: saved?.rateSig ?? rateSig,
+                toMedium,
+                webhookUrl,
+                amountSrc,
+                amountDst,
+                depositInformation: { urn: depositUrn },
+                args: {
+                  bankCode,
+                  userType,
+                  customerEmail,
+                  userLegalIdType,
+                  userLegalId,
+                  customerData: { fullName, phoneNumber: phoneNumber ?? '' },
+                  redirectUrl,
+                },
               },
-            },
-            { idempotencyKey, approval },
+              { idempotencyKey, approval },
+            ),
           ),
       );
       return approvalToolResult(outcome);
@@ -121,7 +193,7 @@ export function registerSwapTools(server: McpServer, clients: BloqueClients) {
   server.registerTool(
     'create_bank_transfer_order',
     {
-      description: `Low-level: create a bank transfer order to cash out DUSD to COP. For a simpler flow, use 'cashout_to_bank' workflow. ${APPROVAL_TOOL_NOTE}`,
+      description: `Low-level: create a bank transfer order to cash out DUSD to COP. For a simpler flow, use 'cashout_to_bank' workflow. ${ORDER_KEY_NOTE} ${APPROVAL_TOOL_NOTE}`,
       inputSchema: {
         rateSig: z.string(),
         toMedium: z.string(),
@@ -139,10 +211,12 @@ export function registerSwapTools(server: McpServer, clients: BloqueClients) {
         ]),
         bankAccountHolderIdentificationValue: z.string(),
         webhookUrl: z.string().optional(),
+        idempotencyKey: idempotencyKeyInput,
       },
     },
     async (
       {
+        idempotencyKey,
         rateSig,
         toMedium,
         amountSrc,
@@ -157,28 +231,46 @@ export function registerSwapTools(server: McpServer, clients: BloqueClients) {
       },
       extra,
     ) => {
-      const idempotencyKey = randomUUID();
+      const saved = await operations.claim(
+        idempotencyKey,
+        'create_bank_transfer_order',
+        {
+          toMedium,
+          amountSrc,
+          amountDst,
+          sourceAccountUrn,
+          bankAccountType,
+          bankAccountNumber,
+          bankAccountHolderName,
+          bankAccountHolderIdentificationType,
+          bankAccountHolderIdentificationValue,
+          webhookUrl,
+        },
+        async () => ({ rateSig }),
+      );
       const outcome = await runWithApproval(
         extra,
         `Bank transfer order: ${amountSrc ?? amountDst} from ${sourceAccountUrn} to ${toMedium} account ${bankAccountNumber}`,
         (approval) =>
-          clients.swap.bankTransfer.create(
-            {
-              rateSig,
-              toMedium: toMedium as SupportedBank,
-              webhookUrl,
-              amountSrc,
-              amountDst,
-              depositInformation: {
-                bankAccountType,
-                bankAccountNumber,
-                bankAccountHolderName,
-                bankAccountHolderIdentificationType,
-                bankAccountHolderIdentificationValue,
+          operations.order(idempotencyKey, () =>
+            clients.swap.bankTransfer.create(
+              {
+                rateSig: saved?.rateSig ?? rateSig,
+                toMedium: toMedium as SupportedBank,
+                webhookUrl,
+                amountSrc,
+                amountDst,
+                depositInformation: {
+                  bankAccountType,
+                  bankAccountNumber,
+                  bankAccountHolderName,
+                  bankAccountHolderIdentificationType,
+                  bankAccountHolderIdentificationValue,
+                },
+                args: { sourceAccountUrn },
               },
-              args: { sourceAccountUrn },
-            },
-            { idempotencyKey, approval },
+              { idempotencyKey, approval },
+            ),
           ),
       );
       return approvalToolResult(outcome);
@@ -188,7 +280,7 @@ export function registerSwapTools(server: McpServer, clients: BloqueClients) {
   server.registerTool(
     'create_breb_order',
     {
-      description: `Low-level: create a BRE-B payout order to a recipient key (keyValue, optional keyType) with a unique resolutionId. Use 'send_to_breb_key' workflow for a simpler flow. ${APPROVAL_TOOL_NOTE}`,
+      description: `Low-level: create a BRE-B payout order to a recipient key (keyValue, optional keyType) with a unique resolutionId. Use 'send_to_breb_key' workflow for a simpler flow. ${ORDER_KEY_NOTE} ${APPROVAL_TOOL_NOTE}`,
       inputSchema: {
         rateSig: z.string(),
         amountSrc: z.string().optional(),
@@ -203,10 +295,12 @@ export function registerSwapTools(server: McpServer, clients: BloqueClients) {
         webhookUrl: z.string().optional(),
         nodeId: z.string().optional(),
         metadata: z.record(z.string(), z.unknown()).optional(),
+        idempotencyKey: idempotencyKeyInput,
       },
     },
     async (
       {
+        idempotencyKey,
         rateSig,
         amountSrc,
         amountDst,
@@ -221,27 +315,44 @@ export function registerSwapTools(server: McpServer, clients: BloqueClients) {
       },
       extra,
     ) => {
-      const idempotencyKey = randomUUID();
+      const saved = await operations.claim(
+        idempotencyKey,
+        'create_breb_order',
+        {
+          amountSrc,
+          amountDst,
+          type,
+          keyValue,
+          keyType,
+          sourceAccountUrn,
+          webhookUrl,
+          nodeId,
+          metadata,
+        },
+        async () => ({ rateSig, resolutionId }),
+      );
       const outcome = await runWithApproval(
         extra,
         `BRE-B payout: ${amountSrc ?? amountDst} from ${sourceAccountUrn} to key ${keyValue}`,
         (approval) =>
-          clients.swap.breb.create(
-            {
-              rateSig,
-              amountSrc,
-              amountDst,
-              type,
-              webhookUrl,
-              nodeId,
-              metadata,
-              depositInformation: {
-                resolutionId,
-                destinationKey: { keyValue, ...(keyType && { keyType }) },
+          operations.order(idempotencyKey, () =>
+            clients.swap.breb.create(
+              {
+                rateSig: saved?.rateSig ?? rateSig,
+                amountSrc,
+                amountDst,
+                type,
+                webhookUrl,
+                nodeId,
+                metadata,
+                depositInformation: {
+                  resolutionId: saved?.resolutionId ?? resolutionId,
+                  destinationKey: { keyValue, ...(keyType && { keyType }) },
+                },
+                args: { sourceAccountUrn },
               },
-              args: { sourceAccountUrn },
-            },
-            { idempotencyKey, approval },
+              { idempotencyKey, approval },
+            ),
           ),
       );
       return approvalToolResult(outcome);

@@ -1,4 +1,7 @@
 import { afterEach, describe, expect, it } from 'bun:test';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { OPERATION_APPROVAL_HEADER } from '@bloque/sdk';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
@@ -16,6 +19,7 @@ import {
   testClients,
   transferOk,
 } from '../approvals/test-support.ts';
+import { OperationStore } from '../session/operations.ts';
 import { registerApprovalTools } from './approvals.ts';
 import { registerTransferTools } from './tools/primitives/transfers.ts';
 import { registerFundCardWorkflows } from './tools/workflows/fund-card.ts';
@@ -29,8 +33,11 @@ afterEach(() => {
 async function connect() {
   const clients = await testClients();
   const server = new McpServer({ name: 'bloque-test', version: '0.0.0' });
-  registerTransferTools(server, clients);
-  registerFundCardWorkflows(server, clients);
+  const store = new OperationStore(
+    fs.mkdtempSync(path.join(os.tmpdir(), 'bloque-ops-')),
+  );
+  registerTransferTools(server, clients, store);
+  registerFundCardWorkflows(server, clients, store);
   registerApprovalTools(server);
   const [clientTransport, serverTransport] =
     InMemoryTransport.createLinkedPair();
@@ -51,6 +58,7 @@ const transferArgs = {
   destinationUrn: 'did:bloque:account:virtual:acc-2',
   amount: '1',
   currency: 'USD',
+  idempotencyKey: 'operation-1',
 };
 
 describe('transfer tool with passkey approvals', () => {
@@ -232,6 +240,7 @@ describe('fund_card workflow with passkey approvals', () => {
         cardUrn,
         sourceUrn: 'did:bloque:account:virtual:acc-1',
         amount: '5',
+        idempotencyKey: 'operation-1',
       },
     });
 

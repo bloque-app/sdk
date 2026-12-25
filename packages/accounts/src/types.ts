@@ -70,9 +70,9 @@ export interface TransferParams {
   /**
    * Optional metadata for the transfer.
    *
-   * `metadata.reference` identifies this transfer: a retry with the same
-   * reference from the same source account lands on the same operation instead
-   * of moving funds twice, so it must be unique per logical transfer: reusing
+   * `metadata.reference` identifies this transfer: a retry within the hour
+   * with the same reference from the same source account lands on the same
+   * operation instead of moving funds twice, so it must be unique per logical transfer: reusing
    * it for another payment returns the earlier transfer or is refused. Keep it
    * at most 128 bytes. When omitted, the SDK uses `idempotencyKey` or
    * generates one per call.

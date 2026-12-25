@@ -1,14 +1,14 @@
 import { QuestHeader } from '@theme';
 
 <QuestHeader
-  prereqs={["Connected SDK client", "KYC (if enforced by your origin)", "A browser to open the hosted Plaid Link page — or a frontend that can run Plaid Link"]}
-  unlocks={["Link a US bank account via Plaid", "Pull funds via ACH into DUSD on Kusama or USDC on Base", "Store a stable bank URN for repeat on-ramps"]}
+  prereqs={["Connected SDK client", "KYC (if enforced by your origin)", "A browser to open the hosted bank-linking page — or a frontend that can run the bank-linking widget"]}
+  unlocks={["Link a US bank account", "Pull funds via ACH into DUSD on Kusama or USDC on Base", "Store a stable bank URN for repeat on-ramps"]}
   time="10 min"
 />
 
-# External US Bank (Plaid)
+# External US Bank
 
-Link a US bank account using Plaid, then debit it on demand via Brale ACH. The proceeds land as DUSD on Kusama Asset Hub and are teleported straight to the Kreivo ledger account associated with the bank URN — one call, one swap order, no escrow hop.
+Link a US bank account, then debit it on demand via ACH. The proceeds land as DUSD on Kusama Asset Hub and are teleported straight to the Kreivo ledger account associated with the bank URN — one call, one swap order, no escrow hop.
 
 ## Two flows
 
@@ -16,8 +16,8 @@ Pick one when you call `create()`:
 
 | Flow | When | What you write |
 |------|------|----------------|
-| **Hosted page** | Default. Web, mobile webview, email. | Backend only. Open `details.linkUrl` in a browser. Bloque runs Plaid Link and exchanges the token on redirect. |
-| **Embedded Plaid Link** | You need full UI control inside your own app. | Backend + frontend. Drive Plaid Link with `details.linkToken`, then exchange the `public_token` from your backend. |
+| **Hosted page** | Default. Web, mobile webview, email. | Backend only. Open `details.linkUrl` in a browser. Bloque runs the bank-linking widget and exchanges the token on redirect. |
+| **Embedded** | You need full UI control inside your own app. | Backend + frontend. Drive the bank-linking widget with `details.linkToken`, then exchange the `public_token` from your backend. |
 
 ## Flow A — Hosted page (recommended)
 
@@ -27,7 +27,7 @@ Pass `returnUrl` on `create()` (the SDK sends it in the medium `input` body). Th
 const pending = await user.accounts.externalUsBank.create({
   label: 'My bank',
   ledgerId: pocket.ledgerId,
-  returnUrl: 'https://app.example.com/wallet/plaid-return',
+  returnUrl: 'https://app.example.com/wallet/bank-link-return',
   state: 'user-session-xyz', // optional opaque correlator
 });
 
@@ -39,10 +39,10 @@ if (!pending.details.linkUrl) {
 redirectTo(pending.details.linkUrl);
 ```
 
-The hosted page handles Plaid Link, exchanges the `public_token`, then redirects to:
+The hosted page handles the linking, exchanges the `public_token`, then redirects to:
 
 ```
-https://app.example.com/wallet/plaid-return?status=success&state=user-session-xyz
+https://app.example.com/wallet/bank-link-return?status=success&state=user-session-xyz
 ```
 
 `status` is `success`, `cancelled`, or `error`. When the user returns, read final state:
@@ -56,12 +56,12 @@ console.log(linked.details.bankAccountLast4);
 ```
 
 :::info `returnUrl` origin must be allowlisted
-The server validates the origin of `returnUrl` against `PLAID_LINK_RETURN_URL_ALLOWLIST`. If it isn't allowlisted, the create call fails before any link token is minted.
+The server validates the origin of `returnUrl` against an allowlist. If it isn't allowlisted, the create call fails before any link token is minted.
 :::
 
-## Flow B — Embedded Plaid Link
+## Flow B — Embedded
 
-Omit `returnUrl`. Use `details.linkToken` to run Plaid Link inside your own frontend, then call `exchangePublicToken()` from your backend.
+Omit `returnUrl`. Use `details.linkToken` to run the bank-linking widget inside your own frontend, then call `exchangePublicToken()` from your backend.
 
 ```typescript title="start-link.ts"
 const pending = await user.accounts.externalUsBank.create({
@@ -70,19 +70,19 @@ const pending = await user.accounts.externalUsBank.create({
 });
 
 if (!pending.details.linkToken) {
-  throw new Error('Expected Plaid linkToken');
+  throw new Error('Expected linkToken');
 }
 
-// pending.details.linkToken           → pass to Plaid Link on the frontend
+// pending.details.linkToken           → pass to the widget on the frontend
 // pending.details.linkTokenExpiration → ISO 8601 expiry
 ```
 
-Run Plaid Link with the `linkToken`. Plaid returns a `public_token` when the user completes the flow. Exchange it:
+Run the widget with the `linkToken`. It returns a `public_token` when the user completes the flow. Exchange it:
 
 ```typescript title="finish-link.ts"
 const linked = await user.accounts.externalUsBank.exchangePublicToken({
   urn: pending.urn,
-  publicToken: '<PLAID_PUBLIC_TOKEN>',
+  publicToken: '<PUBLIC_TOKEN>',
 });
 
 console.log(linked.details.linkStatus); // 'active' | 'pending_link' | 'link_failed' | 'closed'
@@ -95,29 +95,29 @@ console.log(linked.details.bankName, linked.details.bankAccountLast4);
 
 ## Field reference (response `details`)
 
-Lifecycle fields are returned up front. **Enrichment fields** (the second block below) are populated best-effort once Brale has the linked address — typically right after the `public_token` is exchanged, and refreshed on every `accounts.get()` and on Brale `address.updated` webhooks. They are always optional, even on `linkStatus === 'active'` accounts.
+Lifecycle fields are returned up front. **Enrichment fields** (the second block below) are populated best-effort once the linked address is available — typically right after the `public_token` is exchanged, and refreshed on every `accounts.get()` and when the address changes. They are always optional, even on `linkStatus === 'active'` accounts.
 
 | Field | Type | When present |
 |-------|------|--------------|
 | `linkStatus` | `'pending_link' \| 'active' \| 'link_failed' \| 'closed'` | always |
-| `linkToken` | `string` | both flows (use it for embedded Plaid Link) |
+| `linkToken` | `string` | both flows (use it for the embedded flow) |
 | `linkTokenExpiration` | `string` (ISO 8601) | both flows |
 | `linkUrl` | `string` | hosted page flow only (`returnUrl` supplied at create) |
 | `jwt` | `string` | optional; short-lived token for the hosted page when the server issues one |
-| `braleAccountId` | `string` | once Brale has provisioned the account |
+| `braleAccountId` | `string` | once the bank account is provisioned |
 | `braleAddressId` | `string` | after `public_token` is exchanged |
 | `bankName` | `string` | after `public_token` is exchanged |
 | `bankAccountLast4` | `string` | after `public_token` is exchanged |
 | `failureReason` | `string` | when `linkStatus === 'link_failed'` |
-| `owner` | `string` | enrichment — beneficiary / account holder name on file at Brale |
+| `owner` | `string` | enrichment — beneficiary / account holder name on file at the bank |
 | `routingNumber` | `string` | enrichment — ABA routing number |
-| `accountNumber` | `string` | enrichment — **masked** by Brale for Plaid-linked addresses; use `bankAccountLast4` for the last four digits |
+| `accountNumber` | `string` | enrichment — **masked**; use `bankAccountLast4` for the last four digits |
 | `accountType` | `'checking' \| 'savings'` | enrichment |
 | `bankAddress` | `ExternalUsBankBankAddress` | enrichment — mailing address of the bank |
 | `beneficiaryAddress` | `ExternalUsBankBankAddress` | enrichment — mailing address of the account holder |
 | `transferTypes` | `string[]` | enrichment — rails enabled on the address (e.g. `'ach_debit'`, `'ach_credit'`, `'rtp_credit'`) |
-| `needsUpdate` | `boolean` | enrichment — `true` when the Plaid item needs re-authentication |
-| `lastUpdated` | `string` (ISO 8601) | enrichment — last Brale-side refresh |
+| `needsUpdate` | `boolean` | enrichment — `true` when the linked bank needs re-authentication |
+| `lastUpdated` | `string` (ISO 8601) | enrichment — last refresh of the address |
 
 `ExternalUsBankBankAddress`:
 
@@ -134,7 +134,7 @@ interface ExternalUsBankBankAddress {
 
 ### Reading enrichment fields
 
-After Plaid Link completes, refresh and read the bank record. Narrow the `MappedAccount` union to the external-us-bank shape before reading bank-specific fields:
+After linking completes, refresh and read the bank record. Narrow the `MappedAccount` union to the external-us-bank shape before reading bank-specific fields:
 
 ```typescript title="read-bank.ts"
 const account = await user.accounts.get(linked.urn);
@@ -156,17 +156,17 @@ console.log(d.lastUpdated);        // "2026-05-24T19:48:11Z"
 
 ### Detecting re-authentication (`needsUpdate`)
 
-Brale flags a linked Plaid item with `needsUpdate: true` when the user's bank credentials have expired (password change, MFA refresh, etc.). The next `pull()` will fail until the user redoes Plaid Link.
+A linked bank is flagged with `needsUpdate: true` when the user's bank credentials have expired (password change, MFA refresh, etc.). The next `pull()` will fail until the user links it again.
 
 ```typescript title="check-needs-update.ts"
 const account = await user.accounts.get(linked.urn);
 
 if ('linkStatus' in account.details && account.details.needsUpdate) {
-  // Start a new link flow and walk the user through Plaid Link again.
+  // Start a new link flow and walk the user through linking again.
   const refreshed = await user.accounts.externalUsBank.create({
     label: account.details.bankName ?? 'My bank',
     ledgerId: account.ledgerId,
-    returnUrl: 'https://app.example.com/wallet/plaid-return',
+    returnUrl: 'https://app.example.com/wallet/bank-link-return',
   });
   redirectTo(refreshed.details.linkUrl!);
 }
@@ -174,7 +174,7 @@ if ('linkStatus' in account.details && account.details.needsUpdate) {
 
 ## Pull funds (ACH debit → DUSD on Kusama or USDC on Base)
 
-Once `linkStatus === 'active'`, call `pull()` to debit the bank via Brale ACH. Omit `chain` (or pass `'kusama'`) to swap the proceeds to DUSD on Kusama and teleport them to the Kreivo ledger account associated with the bank URN. Pass `chain: 'base'` with `walletAddress` to receive USDC on Base at that 0x — no ledger account is required.
+Once `linkStatus === 'active'`, call `pull()` to debit the bank via ACH. Omit `chain` (or pass `'kusama'`) to swap the proceeds to DUSD on Kusama and teleport them to the Kreivo ledger account associated with the bank URN. Pass `chain: 'base'` with `walletAddress` to receive USDC on Base at that 0x — no ledger account is required.
 
 ```typescript title="pull.ts"
 const order = await user.accounts.externalUsBank.pull({
@@ -225,7 +225,7 @@ interface PullExternalUsBankResult {
 | `400` | `amount` is not a positive decimal string, `urn` is malformed/wrong medium, or Base destination fields are incomplete (`chain: 'base'` without `walletAddress`, or the reverse) | Validate input on the client. |
 | `401` | Caller is not authenticated | Refresh the user session. |
 | `403` | URN belongs to a different user | The bank account is not owned by the caller — fetch the correct URN with `user.accounts.list()`. |
-| `404` | No address mapping for the URN, or the Kusama path has no ledger | Plaid Link hasn't completed; check `linkStatus === 'active'` and `details.braleAddressId` is populated. |
+| `404` | No address mapping for the URN, or the Kusama path has no ledger | Linking hasn't completed; check `linkStatus === 'active'` and `details.braleAddressId` is populated. |
 | `503` | No swap rate available for `external-us-bank → kusama` or `external-us-bank → base` | Transient. Retry after a short backoff. |
 
 ```typescript title="with-error-handling.ts"
@@ -240,7 +240,7 @@ try {
 } catch (err) {
   if (err instanceof BloqueAPIError) {
     if (err.status === 404) {
-      console.error('Bank not linked yet — finish Plaid Link first.');
+      console.error('Bank not linked yet — finish linking the bank first.');
     } else if (err.status === 503) {
       console.error('No rate right now. Retry in a few seconds.');
     } else {
@@ -260,7 +260,7 @@ if (
   account.details.linkStatus !== 'active' ||
   !account.details.braleAddressId
 ) {
-  throw new Error('Bank not ready for ACH pull — finish Plaid Link first.');
+  throw new Error('Bank not ready for ACH pull — finish linking the bank first.');
 }
 
 const order = await user.accounts.externalUsBank.pull({
@@ -271,7 +271,7 @@ const order = await user.accounts.externalUsBank.pull({
 
 ### Tracking the swap to completion
 
-The pull endpoint returns immediately after `swap.take` auto-executes the first node of the instruction graph (which resolves the Brale account/address). ACH settlement and the Kusama teleport or Base USDC delivery happen asynchronously. Two ways to observe progress:
+The pull endpoint returns immediately after `swap.take` auto-executes the first node of the instruction graph (which resolves the bank account and address). ACH settlement and the Kusama teleport or Base USDC delivery happen asynchronously. Two ways to observe progress:
 
 - **Webhooks** — subscribe to `swap.order.*` and `transfer.*` events; match on `order.orderSig`.
 - **Polling** — query the swap service for the order by `orderSig`.

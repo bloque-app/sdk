@@ -1,5 +1,44 @@
 # @bloque/sdk-orgs
 
+## 0.31.0
+
+### Minor Changes
+
+- 7450335: Add `swap.c2p.authorize`: hand over a payer's C2P authorization for a quoted VES pay-in and get a one-time handle back.
+- b82847e: **Breaking change for TypeScript:** `RutentOrderState` has a new value, `handed_on`. Code that switches over every state (an exhaustive `switch`, a `Record<RutentOrderState, …>`) no longer compiles until it covers it.
+
+  `RutentIntakeClient` reads an order whose value went on to other orders: `status()` returns the new state `handed_on` with `linkedOrders`, and `accept()` and `placed()` treat that order as placed. A `stuck` or `returned_to_origin` order carries `linkedOrders` too when a part of it was handed on. An unknown status is still an error, and the message now names it.
+
+- f86e316: `@bloque/sdk-swap/rutent` follows rutent's intake contract 2.0.0, whose order status list is closed and now runs to the end of an order:
+
+  - `delivered` reads as `completed`, with `evidence` (rutent's id for the last settlement into the destination) and `at`.
+  - `stuck` reads as `stuck`, with `reason` `over_time` or `dispute`.
+  - A stuck order that rutent's operators settled back to the origin reads as the new state `returned_to_origin`, with the class it was stuck for as `reason` and the settlement's `evidence` and `at`.
+  - `RutentOrderStatus` gains the optional `evidence` and `at`. Any status tag outside 2.0.0's list is a `RutentProtocolError`.
+
+- d23b056: Add `RutentIntakeClient`, a `RutentPort` over rutent's public intake contract 1.0.0, from the new Node-only entry `@bloque/sdk-swap/rutent`:
+
+  - Mutual TLS: it takes `{ baseUrl, cert, key, ca }`, and the client certificate names the caller. A browser can't present one, so the main entry never imports `node:https`.
+  - `quote()` runs `open_session`, `open` under a fresh key and `quote`. The quote's id carries the key, the order and the digest exactly as rutent told it. `accept()` sends that digest back unchanged and is safe to repeat. `status()` reads the order by its key.
+  - The ids `open` needs and a quote request doesn't carry (parties, reserves, nodes, holder, inputs, needs) come in per corridor, as `RutentCorridorConfig`.
+  - Every refusal and `not_told` answer maps to a typed error (`RutentNotToldError`, `RutentRefusedError`, `RutentSessionRefusedError`, ...). A 400 is `RutentMalformedRequestError`, other failures are `RutentTransportError`, and `unavailable` is sent again before it surfaces as `RutentUnavailableError`.
+  - `RutentOrderStatus` reports every state with rutent's reason: `opened`, `waiting_for_customer`, `accepted` (in flight), `cant_proceed`, and intake 1.1.0's `delivered` (as `completed`) and `stuck`.
+  - `RutentQuote.fee` is now `feesOnTop`: only the charges on top of the providers' own terms. What the customer pays is `amountIn` against `amountOut`.
+  - `RutentPort.placed()`: before placing, the caller asks whether this placement (its idempotency key, or a quote it was shown) already started an order, so a lost answer or a duplicate call never places a second one. A re-quote opens under the placement's own key (`placementKey`), the same on every retry.
+  - `RutentPort.requote()`: when a shown quote expires, a re-quote for the same amount prices that same order again (`quote` on its order), so there's still one order even if the late `accept` went through. A re-quote for a different amount uses the placement's own order: it reads it with `told` first and only opens it if it doesn't exist yet, so a retry never opens a second session.
+  - A session id is new on every attempt to open an order, so a retry after a failed `open` isn't refused for reusing it. A quote with no stated validity holds 60 s from when it was told.
+  - Placing more than about 14 minutes after `quote()` answers `no_route` (the order's session has ended): quote again under a new key.
+  - Sessions last 840 s by default (`sessionTtlSeconds`), and anything over rutent's 900 s cap is refused at construction.
+  - The HTTPS transport keeps its own connection pool, always checks rutent's server certificate, and takes an optional `servername` for a local port-forward.
+
+- 150557f: `swap.rutentPayout.createPayout`: pay a Bloque→Venezuela payout from your own bUSDC, keyed by rutent's payout reference (a lowercase UUIDv4), with the person paid (`beneficiary`) carried only in the request body. It needs your passkey approval (use `withApproval`); the withdrawal is held until the order filer attaches it.
+
+### Patch Changes
+
+- 5f73cc5: Doc comments now describe bank linking, ACH debits and PSE payments by what they do. The transfer docs now say that a retry with the same reference is safe within the hour. Types and behaviour are unchanged.
+- a2eabfe: `RutentIntakeClient.quote()` stops at an order that can't proceed. When `open` (or the placement's `told`) already answers `cant_proceed`, the client throws `RutentRefusedError` with rutent's class (for example `destination_refused`) and never quotes that order. It used to quote it anyway and surface rutent's `not_now`, which lost the reason. A no-route class still reads as no quotes.
+  - @bloque/sdk-core@0.31.0
+
 ## 0.30.0
 
 ### Patch Changes

@@ -243,8 +243,10 @@ const transfer = await bloque.accounts.transfer({
 
 ## Transfer Reference and Retries
 
-Every transfer is identified by `metadata.reference`. A retry with the same reference from the same
-source account lands on the same transfer instead of moving funds twice.
+Every transfer is identified by `metadata.reference`. A retry within the hour, with the same
+reference from the same source account, lands on the same transfer instead of moving funds twice.
+If more than an hour has passed and you don't know the result, look for the transfer in the
+account's movements before you send it again.
 
 - **You pass `metadata.reference`**: it is sent as-is.
 - **You pass `idempotencyKey` only**: it is used as the reference.

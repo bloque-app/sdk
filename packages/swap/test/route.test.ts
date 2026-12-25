@@ -9,6 +9,14 @@ import type {
 } from '../src/route/types';
 import type { Fee, SwapRate } from '../src/types';
 
+describe('published entries', () => {
+  it('do not export the route client', async () => {
+    for (const entry of ['../src/index', '../src/rutent/index']) {
+      expect(Object.keys(await import(entry))).not.toContain('RouteClient');
+    }
+  });
+});
+
 const PSE = { medium: 'pse', asset: 'COP/2' };
 const KREIVO = { medium: 'kusama', asset: 'COPM/2' };
 const POLYGON = { medium: 'polygon', asset: 'USDC/6' };
