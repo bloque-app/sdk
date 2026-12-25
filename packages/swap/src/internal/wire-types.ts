@@ -199,6 +199,8 @@ export interface OrderResponse {
   at: string;
   graph_id: string;
   status: string;
+  /** An earlier order was returned instead of a new one. */
+  existing?: boolean;
   metadata?: Record<string, unknown>;
   webhook_url?: string;
   failure_reason?: string;

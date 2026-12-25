@@ -1,13 +1,9 @@
-import {
-  BaseClient,
-  BloqueConfigError,
-  operationApprovalHeaders,
-} from '@bloque/sdk-core';
+import { BaseClient, BloqueConfigError } from '@bloque/sdk-core';
 import { mapExecutionHow } from '../internal/map-execution';
+import { mapOrder, orderHeaders } from '../internal/order';
 import type {
   CreateOrderInput,
   CreateOrderResponse,
-  OrderResponse,
   DepositInformation as WireDepositInformation,
   ExecutionResult as WireExecutionResult,
 } from '../internal/wire-types';
@@ -19,7 +15,6 @@ import type {
   CreateBrebOrderParams,
   CreateBrebOrderResult,
   ExecutionResult,
-  SwapOrder,
 } from './types';
 
 export class BrebClient extends BaseClient {
@@ -76,11 +71,11 @@ export class BrebClient extends BaseClient {
       path: '/api/order',
       _movesMoney: true,
       body: input,
-      headers: operationApprovalHeaders(options),
+      headers: orderHeaders(options),
     });
 
     return {
-      order: this._mapOrderResponse(response.result.order),
+      order: mapOrder(response.result.order),
       execution: response.result.execution
         ? this._mapExecutionResult(response.result.execution)
         : undefined,
@@ -142,11 +137,11 @@ export class BrebClient extends BaseClient {
       path: '/api/order',
       _movesMoney: true,
       body: input,
-      headers: operationApprovalHeaders(options),
+      headers: orderHeaders(options),
     });
 
     return {
-      order: this._mapOrderResponse(response.result.order),
+      order: mapOrder(response.result.order),
       execution: response.result.execution
         ? this._mapExecutionResult(response.result.execution)
         : undefined,
@@ -168,29 +163,6 @@ export class BrebClient extends BaseClient {
           ? { display_name: depositInfo.destinationKey.displayName }
           : {}),
       },
-    };
-  }
-
-  private _mapOrderResponse(order: OrderResponse): SwapOrder {
-    return {
-      id: order.id,
-      orderSig: order.order_sig,
-      rateSig: order.rate_sig,
-      swapSig: order.swap_sig,
-      taker: order.taker,
-      maker: order.maker,
-      fromAsset: order.from_asset,
-      toAsset: order.to_asset,
-      fromMedium: order.from_medium,
-      toMedium: order.to_medium,
-      fromAmount: order.from_amount,
-      toAmount: order.to_amount,
-      at: order.at,
-      graphId: order.graph_id,
-      status: order.status,
-      metadata: order.metadata,
-      createdAt: order.created_at,
-      updatedAt: order.updated_at,
     };
   }
 

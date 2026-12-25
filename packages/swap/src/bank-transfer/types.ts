@@ -1,4 +1,5 @@
-import type { OperationApprovalOptions } from '@bloque/sdk-core';
+import type { CreateOrderOptions } from '../internal/order';
+
 /**
  * Generic bank transfer types for @bloque/sdk-swap
  *
@@ -246,13 +247,7 @@ export interface CreateBankTransferOrderParams {
   metadata?: Record<string, unknown>;
 }
 
-export interface CreateBankTransferOrderOptions
-  extends OperationApprovalOptions {
-  /**
-   * Optional custom idempotency key sent as `Idempotency-Key` header.
-   */
-  idempotencyKey?: string;
-}
+export type CreateBankTransferOrderOptions = CreateOrderOptions;
 
 /**
  * Swap order details
@@ -288,6 +283,12 @@ export interface SwapOrder {
   graphId: string;
   /** Order status */
   status: string;
+  /**
+   * `true` when this order was already there and no new one was created.
+   * It can be the one you just asked for: when an answer is lost, the SDK
+   * sends the order again with the same key.
+   */
+  existing?: true;
   /** Additional metadata */
   metadata?: Record<string, unknown>;
   /** Webhook URL for status notifications */

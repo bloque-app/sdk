@@ -1,14 +1,10 @@
-import {
-  BaseClient,
-  BloqueConfigError,
-  operationApprovalHeaders,
-} from '@bloque/sdk-core';
-import type { ExecutionResult, SwapOrder } from '../bank-transfer/types';
+import { BaseClient, BloqueConfigError } from '@bloque/sdk-core';
+import type { ExecutionResult } from '../bank-transfer/types';
 import { mapExecutionHow } from '../internal/map-execution';
+import { mapOrder, orderHeaders } from '../internal/order';
 import type {
   CreateOrderInput,
   CreateOrderResponse,
-  OrderResponse,
   ExecutionResult as WireExecutionResult,
 } from '../internal/wire-types';
 import type {
@@ -111,11 +107,11 @@ export class PixClient extends BaseClient {
       path: '/api/order',
       _movesMoney: true,
       body: input,
-      headers: operationApprovalHeaders(options),
+      headers: orderHeaders(options),
     });
 
     return {
-      order: this._mapOrderResponse(response.result.order),
+      order: mapOrder(response.result.order),
       execution: response.result.execution
         ? this._mapExecutionResult(response.result.execution)
         : undefined,
@@ -221,32 +217,6 @@ export class PixClient extends BaseClient {
     ) {
       throw new BloqueConfigError('args.sourceAccountUrn is required');
     }
-  }
-
-  private _mapOrderResponse(order: OrderResponse): SwapOrder {
-    return {
-      id: order.id,
-      orderSig: order.order_sig,
-      rateSig: order.rate_sig,
-      swapSig: order.swap_sig,
-      taker: order.taker,
-      maker: order.maker,
-      fromAsset: order.from_asset,
-      toAsset: order.to_asset,
-      fromMedium: order.from_medium,
-      toMedium: order.to_medium,
-      fromAmount: order.from_amount,
-      toAmount: order.to_amount,
-      at: order.at,
-      graphId: order.graph_id,
-      status: order.status,
-      metadata: order.metadata,
-      webhookUrl: order.webhook_url,
-      failureReason: order.failure_reason,
-      failureDetails: order.failure_details,
-      createdAt: order.created_at,
-      updatedAt: order.updated_at,
-    };
   }
 
   private _mapExecutionResult(execution: WireExecutionResult): ExecutionResult {

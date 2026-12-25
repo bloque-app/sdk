@@ -54,6 +54,7 @@ export type {
   ExternalUsBankDepositInformation,
   ExternalUsBankDestination,
 } from './external-us-bank/types';
+export type { CreateOrderOptions } from './internal/order';
 export { PixClient } from './pix/pix-client';
 export type {
   CreatePixDepositParams,

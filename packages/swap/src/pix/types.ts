@@ -1,9 +1,9 @@
-import type { OperationApprovalOptions } from '@bloque/sdk-core';
 import type {
   ExecutionResult,
   OrderType,
   SwapOrder,
 } from '../bank-transfer/types';
+import type { CreateOrderOptions } from '../internal/order';
 
 export type PixDocumentType = 'CPF' | 'CNPJ';
 export type PixKeyType = 'CPF' | 'CNPJ' | 'EMAIL' | 'PHONE' | 'EVP';
@@ -48,9 +48,7 @@ export interface CreatePixOrderParams extends CreatePixOrderParamsBase {
   args: { sourceAccountUrn: string };
 }
 
-export interface CreatePixOrderOptions extends OperationApprovalOptions {
-  idempotencyKey?: string;
-}
+export type CreatePixOrderOptions = CreateOrderOptions;
 
 export interface CreatePixOrderResult {
   order: SwapOrder;

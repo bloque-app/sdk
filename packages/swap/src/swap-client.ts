@@ -1,15 +1,14 @@
 import type { HttpClient } from '@bloque/sdk-core';
 import { BaseClient, BloqueConfigError } from '@bloque/sdk-core';
 import { BankTransferClient } from './bank-transfer/bank-transfer-client';
-import type { SwapOrder } from './bank-transfer/types';
 import { BrebClient } from './breb/breb-client';
 import { C2pClient } from './c2p/c2p-client';
 import { ExternalUsBankSwapClient } from './external-us-bank/external-us-bank-client';
+import { mapOrder } from './internal/order';
 import type {
   CancelSubscriptionResponse,
   FindRatesResponse,
   ListOrdersResponse,
-  OrderResponse,
   Rate,
 } from './internal/wire-types';
 import { PixClient } from './pix/pix-client';
@@ -180,7 +179,7 @@ export class SwapClient extends BaseClient {
     });
 
     return {
-      orders: response.orders.map((order) => this._mapOrderResponse(order)),
+      orders: response.orders.map((order) => mapOrder(order)),
     };
   }
 
@@ -203,36 +202,6 @@ export class SwapClient extends BaseClient {
       cursor: response.result.cursor,
       orderId: response.result.order_id,
       graphId: response.result.graph_id,
-    };
-  }
-
-  /**
-   * Maps API order response to SDK format
-   * @internal
-   */
-  private _mapOrderResponse(order: OrderResponse): SwapOrder {
-    return {
-      id: order.id,
-      orderSig: order.order_sig,
-      rateSig: order.rate_sig,
-      swapSig: order.swap_sig,
-      taker: order.taker,
-      maker: order.maker,
-      fromAsset: order.from_asset,
-      toAsset: order.to_asset,
-      fromMedium: order.from_medium,
-      toMedium: order.to_medium,
-      fromAmount: order.from_amount,
-      toAmount: order.to_amount,
-      at: order.at,
-      graphId: order.graph_id,
-      status: order.status,
-      metadata: order.metadata,
-      webhookUrl: order.webhook_url,
-      failureReason: order.failure_reason,
-      failureDetails: order.failure_details,
-      createdAt: order.created_at,
-      updatedAt: order.updated_at,
     };
   }
 
