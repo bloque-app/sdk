@@ -39,13 +39,9 @@ jobs:
       - name: Install packages
         run: bun install --frozen-lockfile
 
-      # One at a time: `build:prerequisites` runs them together and its `wait`
-      # doesn't report one that fails.
+      # The same build the releases use.
       - name: Build
-        run: |
-          for package in sdk-core sdk-orgs sdk-compliance sdk-accounts sdk-identity sdk-agents sdk-swap sdk cli; do
-            bun run --filter "@bloque/$package" build
-          done
+        run: bun run build:all
 
       - name: Typecheck
         run: bun run --filter '*' typecheck
