@@ -8,6 +8,7 @@ import {
   BloqueTimeoutError,
   createBloqueError,
 } from './errors';
+import { warnMissingKey } from './keys';
 import { type ErrorNext, nextFor } from './next';
 import type {
   BloqueInternalConfig,
@@ -476,6 +477,13 @@ export class HttpClient {
             name.toLowerCase() === 'idempotency-key' && value !== '',
         ),
     };
+    if (
+      options._movesMoney &&
+      !context.callerKey &&
+      this._config.warnOnMissingKey !== false
+    ) {
+      warnMissingKey();
+    }
     // An earlier attempt may have been carried out: its answer was lost.
     let unanswered = false;
     const settle = (error: BloqueAPIError, next: ErrorNext) => {

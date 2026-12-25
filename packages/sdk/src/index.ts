@@ -55,6 +55,7 @@ export {
   BloqueVerificationRequiredError,
   OPERATION_APPROVAL_HEADER,
   OPERATION_APPROVAL_RETURN_URL_HEADER,
+  requireOperationKey,
   verifyNotice,
   withApproval,
 } from '@bloque/sdk-core';

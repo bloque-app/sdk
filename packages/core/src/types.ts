@@ -310,6 +310,14 @@ type BaseSDKConfig = {
   timeout?: number;
 
   /**
+   * Warn once per process when a call that moves money is made without an
+   * idempotency key.
+   *
+   * @default true
+   */
+  warnOnMissingKey?: boolean;
+
+  /**
    * Retry configuration for failed requests.
    *
    * When enabled, the SDK will automatically retry failed requests with
@@ -435,6 +443,8 @@ export interface RequestOptions<U = unknown> {
   _reading?: boolean;
   /** @internal The `Idempotency-Key` header was made by the SDK. */
   _automaticKey?: boolean;
+  /** @internal Warn when the caller gave no key. */
+  _movesMoney?: boolean;
   /**
    * Overrides the SDK's configured auth strategy for this single request,
    * sending this value verbatim as the `Authorization` header instead of

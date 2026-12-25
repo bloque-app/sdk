@@ -100,6 +100,34 @@ export async function POST(request: Request): Promise<Response> {
 }
 ```
 
+## Keys
+
+Give every call that moves money an `idempotencyKey` of yours, and the same one if you send that operation again. A call without it (a transfer, a batch, a pull, an order or a withdrawal) writes one warning per process with `console.warn`; `warnOnMissingKey: false` in the SDK config turns it off. `requireOperationKey(key)` checks a key before you use it: not empty, at most 128 characters.
+
+```typescript
+import { requireOperationKey, type SDK } from '@bloque/sdk';
+
+export function payOut(
+  bloque: Awaited<ReturnType<SDK['connect']>>,
+  rateSig: string,
+  sourceAccountUrn: string,
+  payoutId: string,
+) {
+  return bloque.swap.breb.create(
+    {
+      rateSig,
+      amountSrc: '1000000',
+      depositInformation: {
+        resolutionId: payoutId,
+        destinationKey: { keyValue: '+573000000000' },
+      },
+      args: { sourceAccountUrn },
+    },
+    { idempotencyKey: requireOperationKey(payoutId) },
+  );
+}
+```
+
 ## Support
 
 - **Documentation**: [docs.bloque.app/sdk](https://docs.bloque.app/sdk)

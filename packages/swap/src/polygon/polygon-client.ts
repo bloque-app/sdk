@@ -104,6 +104,7 @@ export class PolygonClient extends BaseClient {
     const response = await this.httpClient.request<WithdrawalResponse>({
       method: 'POST',
       path: '/api/swap/busdc/holder-withdrawals',
+      _movesMoney: true,
       body: {
         account_urn: sourceAccountUrn,
         amount,
@@ -227,6 +228,7 @@ export class PolygonClient extends BaseClient {
     const response = await this.httpClient.request<CreateOrderResponse>({
       method: 'PUT',
       path: '/api/order',
+      _movesMoney: true,
       body: input,
       headers: operationApprovalHeaders(options),
     });

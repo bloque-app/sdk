@@ -397,6 +397,7 @@ export class AccountsClient extends BaseClient {
     const response = await this.httpClient.request<TransferResponse>({
       method: 'POST',
       path: `/api/accounts/${params.sourceUrn}/transfer`,
+      _movesMoney: true,
       body: request,
       headers: operationApprovalHeaders({
         ...options,
@@ -488,6 +489,7 @@ export class AccountsClient extends BaseClient {
     const response = await this.httpClient.request<BatchTransferResponse>({
       method: 'POST',
       path: '/api/accounts/batch/transfer',
+      _movesMoney: true,
       body: request,
       headers: operationApprovalHeaders(options),
     });
