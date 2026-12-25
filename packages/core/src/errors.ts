@@ -1,4 +1,5 @@
 import { readApprovalResult } from './approval-result';
+import type { ErrorNext } from './next';
 
 /**
  * Minimal shape of `HttpClient` that error classes need to make a follow-up
@@ -16,6 +17,47 @@ export interface RequestCapableClient {
     authorizationOverride?: string;
     _skipExchange?: boolean;
   }): Promise<T>;
+}
+
+export interface BloqueErrorOptions {
+  code?: string;
+  requestId?: string;
+  response?: unknown;
+  next?: ErrorNext;
+}
+
+/**
+ * The base of every error of the SDK. `next` says what to do about it.
+ */
+export class BloqueError extends Error {
+  /** Error code, when there is one */
+  declare readonly code?: string;
+
+  /** Request ID for tracing */
+  declare readonly requestId?: string;
+
+  /** The answer received, when there was one */
+  declare readonly response?: unknown;
+
+  /**
+   * What to do: `fix`, `retry`, `approve` or `look`. `look` means that
+   * whether it was done is not known: check before repeating.
+   */
+  readonly next: ErrorNext;
+
+  constructor(message: string, options?: BloqueErrorOptions) {
+    super(message);
+    this.name = 'BloqueError';
+    this.next = options?.next ?? 'look';
+    if (options?.code !== undefined)
+      Object.assign(this, { code: options.code });
+    if (options?.requestId !== undefined) {
+      Object.assign(this, { requestId: options.requestId });
+    }
+    if (options?.response !== undefined) {
+      Object.assign(this, { response: options.response });
+    }
+  }
 }
 
 /**
@@ -48,6 +90,9 @@ export interface BloqueAPIErrorOptions {
    * @internal
    */
   httpClient?: RequestCapableClient;
+
+  /** What to do. Set by the client, which knows what was sent. */
+  next?: ErrorNext;
 }
 
 /**
@@ -56,32 +101,20 @@ export interface BloqueAPIErrorOptions {
  * This error is thrown when the API returns an error response
  * or when a network/timeout error occurs during a request.
  */
-export class BloqueAPIError extends Error {
+export class BloqueAPIError extends BloqueError {
   /** HTTP status code (e.g., 400, 401, 500) */
   public readonly status?: number;
-
-  /** Error code from the API (e.g., 'INVALID_ALIAS', 'INSUFFICIENT_FUNDS') */
-  public readonly code?: string;
-
-  /** Request ID for tracing (from response headers) */
-  public readonly requestId?: string;
 
   /** Timestamp when the error occurred */
   public readonly timestamp: Date;
 
-  /** Original response body for debugging */
-  public readonly response?: unknown;
-
   /** Cause of the error (e.g., network error, parse error) */
-  public readonly cause?: Error;
+  public override readonly cause?: Error;
 
   constructor(message: string, options?: BloqueAPIErrorOptions) {
-    super(message);
+    super(message, options);
     this.name = 'BloqueAPIError';
     this.status = options?.status;
-    this.code = options?.code;
-    this.requestId = options?.requestId;
-    this.response = options?.response;
     this.cause = options?.cause;
     this.timestamp = new Date();
     Object.setPrototypeOf(this, BloqueAPIError.prototype);
@@ -101,6 +134,7 @@ export class BloqueAPIError extends Error {
       timestamp: this.timestamp.toISOString(),
       response: this.response,
       stack: this.stack,
+      next: this.next,
     };
   }
 }
@@ -169,6 +203,7 @@ export class BloqueTierLimitExceededError extends BloqueRateLimitError {
   constructor(_message: string, options?: BloqueAPIErrorOptions) {
     const extra = extractExtraDetails<TierLimitExtraDetails>(options?.response);
     super(tierLimitMessage(extra), options);
+    if (!options?.next) Object.assign(this, { next: 'fix' });
     this.name = 'BloqueTierLimitExceededError';
     this.window = extra?.window ?? 'unknown';
     this.windowKey = extra?.window_key;
@@ -324,6 +359,7 @@ export class BloqueVerificationRequiredError extends BloqueAuthenticationError {
       ...options,
       code: options?.code ?? 'E_VERIFICATION_REQUIRED',
     });
+    if (!options?.next) Object.assign(this, { next: 'fix' });
     this.name = 'BloqueVerificationRequiredError';
     this.reason = reason;
     this.currentLevel = extra?.current_level;
@@ -404,6 +440,7 @@ export class BloqueVerificationPendingError extends BloqueAuthenticationError {
       'Your submission is being reviewed. No further action is needed right now — retry once the review is complete.',
       { ...options, code: options?.code ?? 'E_VERIFICATION_PENDING' },
     );
+    if (!options?.next) Object.assign(this, { next: 'fix' });
     this.name = 'BloqueVerificationPendingError';
     this.currentLevel = extra?.current_level;
     this.requiredLevel = extra?.required_level;
@@ -549,8 +586,8 @@ export class BloqueApprovalRequiredError extends BloqueAPIError {
   public readonly summary?: OperationApprovalSummary;
 
   // Non-enumerable so the token never shows up when the error is logged.
-  private declare readonly approvalToken?: string;
-  private declare readonly requestClient?: RequestCapableClient;
+  declare private readonly approvalToken?: string;
+  declare private readonly requestClient?: RequestCapableClient;
 
   constructor(_message: string, options?: BloqueAPIErrorOptions) {
     const extra = extractExtraDetails<ApprovalRequiredExtraDetails>(
@@ -564,6 +601,7 @@ export class BloqueApprovalRequiredError extends BloqueAPIError {
         response: redactApprovalResponse(options?.response),
       },
     );
+    if (!options?.next) Object.assign(this, { next: 'approve' });
     this.name = 'BloqueApprovalRequiredError';
     this.expiresAt = new Date(extra?.expires_at ?? Number.NaN);
     this.summary = extra?.summary;
@@ -703,6 +741,7 @@ export class BloqueApprovalPendingError extends BloqueAPIError {
       ...options,
       code: options?.code ?? 'E_APPROVAL_PENDING',
     });
+    if (!options?.next) Object.assign(this, { next: 'approve' });
     this.name = 'BloqueApprovalPendingError';
     Object.setPrototypeOf(this, BloqueApprovalPendingError.prototype);
   }
@@ -724,6 +763,7 @@ export class BloqueApprovalInvalidError extends BloqueAPIError {
       ...options,
       code: options?.code ?? 'E_APPROVAL_INVALID',
     });
+    if (!options?.next) Object.assign(this, { next: 'approve' });
     this.name = 'BloqueApprovalInvalidError';
     this.reason = extra?.reason;
     Object.setPrototypeOf(this, BloqueApprovalInvalidError.prototype);
@@ -749,6 +789,7 @@ export class BloqueApprovalExpiredError extends BloqueAPIError {
       'The operation approval expired. Repeat the operation to request a new approval.',
       { ...options, code: options?.code ?? 'E_APPROVAL_EXPIRED' },
     );
+    if (!options?.next) Object.assign(this, { next: 'approve' });
     this.name = 'BloqueApprovalExpiredError';
     this.reason = extra?.reason;
     Object.setPrototypeOf(this, BloqueApprovalExpiredError.prototype);
@@ -802,6 +843,7 @@ export class BloqueApprovalArgsRequiredError extends BloqueAPIError {
       `This order must carry its first step's args to be approved${args.length ? ` (${args.join(', ')})` : ''}. Repeat the request with args.`,
       { ...options, code: options?.code ?? 'E_APPROVAL_ARGS_REQUIRED' },
     );
+    if (!options?.next) Object.assign(this, { next: 'fix' });
     this.name = 'BloqueApprovalArgsRequiredError';
     this.args = args;
     this.reason = extra?.reason;
@@ -828,6 +870,7 @@ export class BloqueApprovalMultipleOwnersError extends BloqueAPIError {
       'This batch debits accounts of more than one person who must approve it. Submit one batch per account owner.',
       { ...options, code: options?.code ?? 'E_APPROVAL_MULTIPLE_OWNERS' },
     );
+    if (!options?.next) Object.assign(this, { next: 'fix' });
     this.name = 'BloqueApprovalMultipleOwnersError';
     this.reason = extra?.reason;
     Object.setPrototypeOf(this, BloqueApprovalMultipleOwnersError.prototype);
@@ -853,6 +896,7 @@ export class BloqueApprovalAccountsNotReadyError extends BloqueAPIError {
       'Some accounts in this batch are still being created. Submit it again once they are ready.',
       { ...options, code: options?.code ?? 'E_APPROVAL_ACCOUNTS_NOT_READY' },
     );
+    if (!options?.next) Object.assign(this, { next: 'fix' });
     this.name = 'BloqueApprovalAccountsNotReadyError';
     this.reason = extra?.reason;
     Object.setPrototypeOf(this, BloqueApprovalAccountsNotReadyError.prototype);
@@ -1077,9 +1121,9 @@ export class BloqueTimeoutError extends BloqueAPIError {
  *
  * This error is thrown before making any API requests.
  */
-export class BloqueConfigError extends Error {
-  constructor(message: string) {
-    super(message);
+export class BloqueConfigError extends BloqueError {
+  constructor(message: string, options?: { next?: ErrorNext }) {
+    super(message, { next: options?.next ?? 'fix' });
     this.name = 'BloqueConfigError';
     Object.setPrototypeOf(this, BloqueConfigError.prototype);
   }

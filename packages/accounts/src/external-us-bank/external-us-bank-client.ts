@@ -288,8 +288,10 @@ export class ExternalUsBankClient extends BaseClient {
     >({
       method: 'POST',
       path: `/api/mediums/external-us-bank/${encodeURIComponent(params.urn)}/pull`,
+      _movesMoney: true,
       body,
       headers: operationApprovalHeaders({ ...options, idempotencyKey }),
+      _automaticKey: params.idempotencyKey === undefined,
     });
 
     return {

@@ -154,8 +154,10 @@ export class RutentPayoutClient extends BaseClient {
       r.amount !== amount ||
       r.destination?.toLowerCase() !== destination.toLowerCase()
     ) {
+      // The request was sent: the payout may exist.
       throw new BloqueConfigError(
         'The payout the server returned does not match the one requested',
+        { next: 'look' },
       );
     }
     return {

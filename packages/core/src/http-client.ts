@@ -8,6 +8,8 @@ import {
   BloqueTimeoutError,
   createBloqueError,
 } from './errors';
+import { warnMissingKey } from './keys';
+import { type ErrorNext, nextFor } from './next';
 import type {
   BloqueInternalConfig,
   BloqueSDKConfig,
@@ -342,6 +344,18 @@ export class HttpClient {
     return `idem_${Date.now()}_${Math.random().toString(36).slice(2)}`;
   }
 
+  /** The error code, in any of the shapes the API answers with. */
+  private errorCode(data: unknown): string | undefined {
+    const body = data as {
+      code?: unknown;
+      error?: unknown;
+      extra?: { code?: unknown };
+    } | null;
+    return [body?.code, body?.extra?.code, body?.error].find(
+      (value): value is string => typeof value === 'string' && value !== '',
+    );
+  }
+
   private isIdempotencyKeyError(
     status: number,
     errorData: { message?: string; code?: string },
@@ -388,6 +402,7 @@ export class HttpClient {
           apiKey: string;
           scopes?: string[];
         };
+        // Nothing of the caller's has been sent yet, so this is a read.
         const response = await this.request<{
           access_token: string;
           expires_in: number;
@@ -397,12 +412,13 @@ export class HttpClient {
           path: '/api/api-keys/exchange',
           body: { key: auth.apiKey, scopes: auth.scopes },
           _skipExchange: true,
+          _reading: true,
         });
 
         if (!response.access_token) {
           throw new BloqueAuthenticationError(
             'API key exchange returned an invalid response (missing access_token)',
-            { status: 401 },
+            { status: 401, next: 'fix' },
           );
         }
 
@@ -450,6 +466,34 @@ export class HttpClient {
     const { enabled: retryEnabled = true, maxRetries = 3 } =
       this._config.retry ?? {};
 
+    const verb = method.toUpperCase();
+    const context = {
+      path,
+      reading: options._reading || verb === 'GET' || verb === 'HEAD',
+      callerKey:
+        !options._automaticKey &&
+        Object.entries(headers).some(
+          ([name, value]) =>
+            name.toLowerCase() === 'idempotency-key' && value !== '',
+        ),
+    };
+    if (
+      options._movesMoney &&
+      !context.callerKey &&
+      this._config.warnOnMissingKey !== false
+    ) {
+      warnMissingKey();
+    }
+    // An earlier attempt may have been carried out: its answer was lost.
+    let unanswered = false;
+    const settle = (error: BloqueAPIError, next: ErrorNext) => {
+      const doubtful =
+        unanswered &&
+        !context.reading &&
+        (next === 'fix' || next === 'approve');
+      Object.assign(error, { next: doubtful ? 'look' : next });
+    };
+
     let lastError: Error | undefined;
     let attempt = 0;
 
@@ -484,7 +528,16 @@ export class HttpClient {
           clearTimeout(timeoutId);
         }
 
-        const responseData = await response.json().catch(() => ({}));
+        const text = await response.text().catch(() => undefined);
+        let responseData: unknown = {};
+        let readable = text !== undefined;
+        if (text) {
+          try {
+            responseData = JSON.parse(text);
+          } catch {
+            readable = false;
+          }
+        }
 
         if (!response.ok) {
           const errorData = responseData as {
@@ -511,7 +564,7 @@ export class HttpClient {
                 : `HTTP ${response.status}: ${response.statusText}`),
             {
               status: response.status,
-              code: errorData.code,
+              code: this.errorCode(responseData),
               requestId,
               response: responseData,
               retryAfter: retryAfterHeader
@@ -519,6 +572,16 @@ export class HttpClient {
                 : undefined,
               httpClient: this,
             },
+          );
+
+          settle(
+            apiError,
+            nextFor({
+              ...context,
+              status: response.status,
+              code: apiError.code,
+              message: errorData.message,
+            }),
           );
 
           if (this.isIdempotencyKeyError(response.status, errorData)) {
@@ -537,11 +600,21 @@ export class HttpClient {
               retryAfterHeader ?? undefined,
             );
             await this.sleep(delay);
+            unanswered ||= response.status !== 429;
             attempt++;
             continue;
           }
 
           throw apiError;
+        }
+
+        if (!readable) {
+          const unread = createBloqueError('The answer could not be read', {
+            status: response.status,
+            code: 'E_UNREADABLE_ANSWER',
+          });
+          settle(unread, nextFor({ ...context, status: response.status }));
+          throw unread;
         }
 
         // Success!
@@ -588,6 +661,8 @@ export class HttpClient {
           });
         }
 
+        settle(processedError, nextFor(context));
+
         // Check if we should retry
         if (
           retryEnabled &&
@@ -597,6 +672,7 @@ export class HttpClient {
           lastError = processedError;
           const delay = this.calculateRetryDelay(attempt);
           await this.sleep(delay);
+          unanswered = true;
           attempt++;
           continue;
         }

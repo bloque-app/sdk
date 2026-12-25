@@ -202,9 +202,12 @@ describe('RutentPayoutClient.createPayout', () => {
       { destination: `0x${'cd'.repeat(32)}` },
     ]) {
       mockFetch([[201, { ...VIEW, ...over }]]);
-      await expect(client().createPayout(PARAMS)).rejects.toBeInstanceOf(
-        BloqueConfigError,
-      );
+      const error = await client()
+        .createPayout(PARAMS)
+        .catch((e) => e);
+      expect(error).toBeInstanceOf(BloqueConfigError);
+      // It was sent, so the payout may exist.
+      expect(error.next).toBe('look');
     }
   });
 

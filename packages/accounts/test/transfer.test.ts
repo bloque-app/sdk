@@ -141,3 +141,46 @@ describe('AccountsClient.transfer reference', () => {
     },
   );
 });
+
+describe('next, for the calls that make their own key', () => {
+  const inProgress = () =>
+    new Response(
+      JSON.stringify({
+        error: 'Conflict',
+        message: 'A request with this Idempotency-Key is still being processed',
+      }),
+      { status: 409 },
+    );
+  const nextOf = (call: Promise<unknown>) =>
+    call.then(
+      () => 'ok',
+      (error) => error.next,
+    );
+
+  it('is retry for a transfer only with a key the caller chose', async () => {
+    mockFetch([inProgress]);
+    const accounts = new AccountsClient(authedClient());
+
+    expect(await nextOf(accounts.transfer(params))).toBe('look');
+    expect(
+      await nextOf(accounts.transfer(params, { idempotencyKey: 'k-1' })),
+    ).toBe('retry');
+    expect(
+      await nextOf(
+        accounts.transfer({ ...params, metadata: { reference: 'r-1' } }),
+      ),
+    ).toBe('retry');
+  });
+
+  it('is retry for a pull only with a key the caller chose', async () => {
+    mockFetch([inProgress]);
+    const http = authedClient();
+    const bank = new AccountsClient(http).externalUsBank;
+    const pull = { urn: 'did:bloque:account:virtual:acc-1', amount: '10.00' };
+
+    expect(await nextOf(bank.pull(pull))).toBe('look');
+    expect(await nextOf(bank.pull({ ...pull, idempotencyKey: 'k-1' }))).toBe(
+      'retry',
+    );
+  });
+});

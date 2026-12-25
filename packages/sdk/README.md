@@ -37,6 +37,103 @@ The documentation includes:
 - TypeScript support
 - Advanced configuration
 
+## Errors
+
+Every error is a `BloqueError`, with `code`, `message`, `requestId`, the answer received (`response`) and `next`:
+
+| `next` | Means |
+|---|---|
+| `fix` | It won't work as it was sent. This call did nothing |
+| `retry` | Send the same again, with the same key |
+| `approve` | The account owner has to approve |
+| `look` | Whether it was done is not known. Check before repeating |
+
+In a call that changes something, a timeout, a lost answer, a 5xx or a code the SDK doesn't know is `look`.
+
+`fix` speaks only of the call that failed. If an earlier one with the same key ended in `look`, that one is still open: check it before using a new key.
+
+```typescript
+import { BloqueError, type SDK } from '@bloque/sdk';
+
+export async function pay(
+  bloque: Awaited<ReturnType<SDK['connect']>>,
+  sourceUrn: string,
+  destinationUrn: string,
+  paymentId: string,
+) {
+  try {
+    return await bloque.accounts.transfer(
+      { sourceUrn, destinationUrn, amount: '1000000', asset: 'DUSD/6' },
+      { idempotencyKey: paymentId },
+    );
+  } catch (error) {
+    if (error instanceof BloqueError && error.next === 'look') {
+      console.error('Check the movements before paying again', error.requestId);
+    }
+    throw error;
+  }
+}
+```
+
+## Notices
+
+`verifyNotice` checks a notice sent to your `webhook_url`. Give it the body exactly as received (not the parsed object), the request's headers and your webhook secret, or `[newSecret, oldSecret]` while you change it.
+
+It throws `BloqueNoticeError` if there is no signature, if it doesn't match, or if the notice is more than 24 hours old by its own signed time. Some kinds carry no time (card transactions, settlements): `signedAt` is `undefined` and no age is checked. The same notice can arrive more than once, so store `id` and skip the ones you have handled.
+
+```typescript
+import { BloqueNoticeError, verifyNotice } from '@bloque/sdk';
+
+const handled = new Set<string>(); // use your database
+
+export async function POST(request: Request): Promise<Response> {
+  const notice = await verifyNotice(
+    await request.text(),
+    request.headers,
+    'your-webhook-secret',
+  ).catch((error) => {
+    // Anything else, such as an empty secret, is a fault on your side.
+    if (error instanceof BloqueNoticeError) return undefined;
+    throw error;
+  });
+  if (!notice) return new Response('refused', { status: 401 });
+
+  if (!handled.has(notice.id)) {
+    handled.add(notice.id);
+    console.log(notice.event, notice.data);
+  }
+  return new Response('ok');
+}
+```
+
+## Keys
+
+Give every call that moves money an `idempotencyKey` of yours, and the same one if you send that operation again. A call without it (a transfer, a batch, a pull, an order or a withdrawal) writes one warning per process with `console.warn`; `warnOnMissingKey: false` in the SDK config turns it off. `requireOperationKey(key)` checks a key before you use it: not empty, at most 128 characters.
+
+```typescript
+import { requireOperationKey, type SDK } from '@bloque/sdk';
+
+export function payOut(
+  bloque: Awaited<ReturnType<SDK['connect']>>,
+  rateSig: string,
+  sourceAccountUrn: string,
+  payoutId: string,
+) {
+  return bloque.swap.breb.create(
+    {
+      rateSig,
+      amountSrc: '1000000',
+      depositInformation: {
+        resolutionId: payoutId,
+        destinationKey: { keyValue: '+573000000000' },
+      },
+      args: { sourceAccountUrn },
+    },
+    { idempotencyKey: requireOperationKey(payoutId) },
+  );
+}
+```
+
 ## Support
 
 - **Documentation**: [docs.bloque.app/sdk](https://docs.bloque.app/sdk)

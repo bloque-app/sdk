@@ -397,11 +397,13 @@ export class AccountsClient extends BaseClient {
     const response = await this.httpClient.request<TransferResponse>({
       method: 'POST',
       path: `/api/accounts/${params.sourceUrn}/transfer`,
+      _movesMoney: true,
       body: request,
       headers: operationApprovalHeaders({
         ...options,
         idempotencyKey: options?.idempotencyKey || reference,
       }),
+      _automaticKey: !options?.idempotencyKey && reference !== callerReference,
     });
 
     return {
@@ -487,6 +489,7 @@ export class AccountsClient extends BaseClient {
     const response = await this.httpClient.request<BatchTransferResponse>({
       method: 'POST',
       path: '/api/accounts/batch/transfer',
+      _movesMoney: true,
       body: request,
       headers: operationApprovalHeaders(options),
     });

@@ -74,6 +74,7 @@ export class BrebClient extends BaseClient {
     const response = await this.httpClient.request<CreateOrderResponse>({
       method: 'PUT',
       path: '/api/order',
+      _movesMoney: true,
       body: input,
       headers: operationApprovalHeaders(options),
     });
@@ -139,6 +140,7 @@ export class BrebClient extends BaseClient {
     const response = await this.httpClient.request<CreateOrderResponse>({
       method: 'PUT',
       path: '/api/order',
+      _movesMoney: true,
       body: input,
       headers: operationApprovalHeaders(options),
     });
