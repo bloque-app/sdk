@@ -76,7 +76,10 @@ for (const [sourceName, assetName, archiveType] of releaseArtifacts) {
     await Bun.$`zip -j ${outputPath} ${sourcePath}`;
   }
 
-  const hash = (await Bun.$`sha256sum ${outputPath}`.text()).trim();
+  // Run next to the file, so that the list names it without a path.
+  const hash = (
+    await Bun.$`sha256sum ${assetName}`.cwd(outputDir).text()
+  ).trim();
   checksums.push(hash);
 }
 

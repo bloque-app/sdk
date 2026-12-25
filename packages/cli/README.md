@@ -67,25 +67,30 @@ Every card is a **crypto card**: it automatically gets a virtual account (holds 
 
 If you don't have Node.js installed, download a standalone binary from [GitHub Releases](https://github.com/bloque-app/sdk/releases):
 
-| Platform | Binary |
-|----------|--------|
-| macOS (Apple Silicon) | `bloque-darwin-arm64` |
-| macOS (Intel) | `bloque-darwin-x64` |
-| Linux (x86_64) | `bloque-linux-x64` |
-| Linux (ARM) | `bloque-linux-arm64` |
-| Windows (x64) | `bloque-windows-x64.exe` |
+| Platform | `PLATFORM` | File |
+|----------|------------|------|
+| macOS (Apple Silicon) | `darwin-arm64` | `bloque-<version>-darwin-arm64.tar.gz` |
+| macOS (Intel) | `darwin-x64` | `bloque-<version>-darwin-x64.tar.gz` |
+| Linux (x86_64) | `linux-x64` | `bloque-<version>-linux-x64.tar.gz` |
+| Linux (ARM) | `linux-arm64` | `bloque-<version>-linux-arm64.tar.gz` |
+| Linux, musl (x86_64) | `linux-x64-musl` | `bloque-<version>-linux-x64-musl.tar.gz` |
+| Linux, musl (ARM) | `linux-arm64-musl` | `bloque-<version>-linux-arm64-musl.tar.gz` |
+| Windows (x64) | `windows-x64` | `bloque-<version>-windows-x64.zip` |
+
+The releases are tagged `cli-v<version>`. `checksums.txt` in each one has the SHA-256 of every file.
 
 **macOS / Linux:**
 
 ```bash
-# Download (replace PLATFORM with your target, e.g. darwin-arm64)
-curl -fsSL https://github.com/bloque-app/sdk/releases/latest/download/bloque-PLATFORM -o bloque
+# Set the version you want and your platform
+VERSION=x.y.z
+PLATFORM=darwin-arm64
 
-# Make executable
-chmod +x bloque
+# Download and unpack
+curl -fsSL "https://github.com/bloque-app/sdk/releases/download/cli-v$VERSION/bloque-$VERSION-$PLATFORM.tar.gz" | tar -xz
 
 # Move to PATH
-sudo mv bloque /usr/local/bin/bloque
+sudo mv "bin/bloque-$PLATFORM" /usr/local/bin/bloque
 
 # Run setup
 bloque setup
@@ -96,7 +101,7 @@ bloque setup
 
 **Windows:**
 
-Download `bloque-windows-x64.exe` from the release page, rename to `bloque.exe`, and add its directory to your `PATH`.
+Download `bloque-<version>-windows-x64.zip` from the release page, unzip it, rename `bloque-windows-x64.exe` to `bloque.exe`, and add its directory to your `PATH`.
 
 When running via the binary, `bloque setup` automatically configures your agents to use the binary path instead of `npx`.
 
