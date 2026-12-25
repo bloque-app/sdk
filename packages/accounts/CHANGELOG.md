@@ -1,5 +1,13 @@
 # @bloque/sdk-accounts
 
+## 0.31.0
+
+### Patch Changes
+
+- a98dd48: `accounts.breb.createKey` accepts an `idempotencyKey` option.
+- 5f73cc5: Doc comments now describe bank linking, ACH debits and PSE payments by what they do. The transfer docs now say that a retry with the same reference is safe within the hour. Types and behaviour are unchanged.
+  - @bloque/sdk-core@0.31.0
+
 ## 0.30.0
 
 ### Patch Changes

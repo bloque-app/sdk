@@ -1,5 +1,20 @@
 # @bloque/cli
 
+## 0.31.0
+
+### Minor Changes
+
+- a98dd48: **Breaking change:** every MCP tool that moves money or creates something billable now requires an `idempotencyKey`. A call without one is refused, and nothing is sent.
+
+  Repeating a write with the same key no longer does it twice. Every MCP tool that moves money or creates something billable now requires an `idempotencyKey`: the same value to retry an operation, a new one for a new operation. The CLI saves each key in `~/.bloque/operations` before sending, so it also holds after a restart; the same key with other values is refused. A repeat does not send again a transfer, an order or a creation that returned a result (an order returns a saved summary), nor apply again card settings already applied. If no result came back, it is sent again only during the first 50 minutes (an order with the same quote); after that the tool stops and says what to check. An error in a workflow after something was created names it, the step that failed and how to go on without creating it again. Card settings are applied before funding, and a new card is funded only while active. The saved files hold no names, ID numbers or account numbers. Tools with several steps derive one key per step. New read-only tool: `list_orders`, newest first, at most 50.
+
+- 6e32329: Add `bloque payin authorize --quote <id>`: type a VES pay-in's C2P authorization (the C2P key hidden) and get a one-time handle back, with your own login.
+- 150557f: `bloque payout create --payout-ref`: pay a Bloque→Venezuela payout from your own bUSDC. The person paid comes from prompts (or one JSON object on stdin with `--beneficiary-stdin`), never from a flag; it shows the passkey approval link and waits for it.
+
+### Patch Changes
+
+- @bloque/sdk@0.31.0
+
 ## 0.30.0
 
 ### Patch Changes

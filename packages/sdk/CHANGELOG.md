@@ -1,5 +1,25 @@
 # @bloque/sdk
 
+## 0.31.0
+
+### Patch Changes
+
+- Updated dependencies [a98dd48]
+- Updated dependencies [5f73cc5]
+- Updated dependencies [7450335]
+- Updated dependencies [b82847e]
+- Updated dependencies [f86e316]
+- Updated dependencies [d23b056]
+- Updated dependencies [a2eabfe]
+- Updated dependencies [150557f]
+  - @bloque/sdk-accounts@0.31.0
+  - @bloque/sdk-swap@0.31.0
+  - @bloque/sdk-core@0.31.0
+  - @bloque/sdk-compliance@0.31.0
+  - @bloque/sdk-identity@0.31.0
+  - @bloque/sdk-orgs@0.31.0
+  - @bloque/sdk-agents@0.31.0
+
 ## 0.30.0
 
 ### Minor Changes
