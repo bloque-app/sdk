@@ -25,7 +25,13 @@ export interface CreateOrderOptions extends OperationApprovalOptions {
    *
    * The same order means the same user, assets, mediums, amount and
    * `depositInformation`, exactly as sent the first time. A new BRE-B
-   * `resolutionId`, for example, makes it a different one.
+   * `resolutionId`, for example, makes it a different one. The source account,
+   * metadata and webhook address aren't compared: you get the first order as
+   * it was made.
+   *
+   * `E_ORDER_KEY_REUSED` means the key already made an order. If you were
+   * repeating one whose answer you lost, that order exists: find it with
+   * `listOrders` before you use a new key, or you may pay twice.
    *
    * After an error whose `next` is `look`, send the same order again with the
    * same key: if it was created, you get that one. `execution` comes only in

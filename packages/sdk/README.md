@@ -155,6 +155,10 @@ if (order.existing) {
 | Another user, asset, medium, amount or destination | An error with code `E_ORDER_KEY_REUSED`. Nothing is created |
 | An order that failed | That failed order. To try again, use a new key |
 
+**Before you use a new key after `E_ORDER_KEY_REUSED`:** this error means the key already made an order. If you were repeating one whose answer you lost, that order exists: find it with `bloque.swap.listOrders()` first, or you may pay twice. It happens, for example, if you resolve a BRE-B key again and repeat with the new `resolutionId`.
+
+The source account, metadata and webhook address aren't compared: you get the first order as it was made.
+
 If an error's `next` is `look`, send the same order again with the same key: if it was created, you get that one. The destination has to be exactly the one you sent before. A key belongs to the login that sent it, so after changing an API key the same key counts as new.
 
 ## Support
