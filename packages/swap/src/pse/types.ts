@@ -1,10 +1,10 @@
-import type { OperationApprovalOptions } from '@bloque/sdk-core';
 import type {
   ExecutionHow,
   ExecutionResult,
   OrderType,
   SwapOrder,
 } from '../bank-transfer/types';
+import type { CreateOrderOptions } from '../internal/order';
 
 // Re-export common swap types
 export type { ExecutionHow, ExecutionResult, OrderType, SwapOrder };
@@ -134,12 +134,7 @@ export interface CreatePseOrderParams {
   metadata?: Record<string, unknown>;
 }
 
-export interface CreatePseOrderOptions extends OperationApprovalOptions {
-  /**
-   * Optional custom idempotency key sent as `Idempotency-Key` header.
-   */
-  idempotencyKey?: string;
-}
+export type CreatePseOrderOptions = CreateOrderOptions;
 
 /**
  * Result of creating a PSE swap order

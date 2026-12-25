@@ -1,9 +1,9 @@
-import type { OperationApprovalOptions } from '@bloque/sdk-core';
 import type {
   ExecutionResult,
   OrderType,
   SwapOrder,
 } from '../bank-transfer/types';
+import type { CreateOrderOptions } from '../internal/order';
 
 export interface SpeiDepositInformation {
   /** Bloque account that receives MXNB/2. */
@@ -45,9 +45,7 @@ export interface CreateSpeiOrderParams extends CreateSpeiOrderParamsBase {
   args: { sourceAccountUrn: string };
 }
 
-export interface CreateSpeiOrderOptions extends OperationApprovalOptions {
-  idempotencyKey?: string;
-}
+export type CreateSpeiOrderOptions = CreateOrderOptions;
 
 export interface CreateSpeiOrderResult {
   order: SwapOrder;

@@ -5,6 +5,7 @@ import type {
   OrderType,
   SwapOrder,
 } from '../bank-transfer/types';
+import type { CreateOrderOptions } from '../internal/order';
 
 export type { ExecutionHow, ExecutionResult, OrderType, SwapOrder };
 
@@ -83,12 +84,7 @@ export interface CreatePolygonOrderParams {
   metadata?: Record<string, unknown>;
 }
 
-export interface CreatePolygonOrderOptions extends OperationApprovalOptions {
-  /**
-   * Optional custom idempotency key sent as `Idempotency-Key` header.
-   */
-  idempotencyKey?: string;
-}
+export type CreatePolygonOrderOptions = CreateOrderOptions;
 
 export interface CreatePolygonOrderResult {
   /** The created order */

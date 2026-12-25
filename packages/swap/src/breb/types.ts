@@ -1,10 +1,10 @@
-import type { OperationApprovalOptions } from '@bloque/sdk-core';
 import type {
   ExecutionHow,
   ExecutionResult,
   OrderType,
   SwapOrder,
 } from '../bank-transfer/types';
+import type { CreateOrderOptions } from '../internal/order';
 
 export type { ExecutionHow, ExecutionResult, OrderType, SwapOrder };
 
@@ -111,12 +111,7 @@ export interface CreateBrebOrderParams {
   metadata?: Record<string, unknown>;
 }
 
-export interface CreateBrebOrderOptions extends OperationApprovalOptions {
-  /**
-   * Optional custom idempotency key sent as `Idempotency-Key` header.
-   */
-  idempotencyKey?: string;
-}
+export type CreateBrebOrderOptions = CreateOrderOptions;
 
 export interface CreateBrebOrderResult {
   /**
@@ -186,12 +181,7 @@ export interface CreateBrebDepositParams {
   metadata?: Record<string, unknown>;
 }
 
-export interface CreateBrebDepositOptions extends OperationApprovalOptions {
-  /**
-   * Optional custom idempotency key sent as `Idempotency-Key` header.
-   */
-  idempotencyKey?: string;
-}
+export type CreateBrebDepositOptions = CreateOrderOptions;
 
 export interface CreateBrebDepositResult {
   /**

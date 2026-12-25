@@ -1,10 +1,10 @@
-import type { OperationApprovalOptions } from '@bloque/sdk-core';
 import type {
   ExecutionHow,
   ExecutionResult,
   OrderType,
   SwapOrder,
 } from '../bank-transfer/types';
+import type { CreateOrderOptions } from '../internal/order';
 
 export type { ExecutionHow, ExecutionResult, OrderType, SwapOrder };
 
@@ -119,12 +119,7 @@ export type CreateRtpOrderParams =
   | CreateRtpKusamaOrderParams
   | CreateRtpBaseOrderParams;
 
-export interface CreateRtpOrderOptions extends OperationApprovalOptions {
-  /**
-   * Optional custom idempotency key sent as `Idempotency-Key` header.
-   */
-  idempotencyKey?: string;
-}
+export type CreateRtpOrderOptions = CreateOrderOptions;
 
 export interface CreateRtpOrderResult {
   /** The created order */

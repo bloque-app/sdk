@@ -134,6 +134,33 @@ export function payOut(
 }
 ```
 
+### One key, one order
+
+In the functions that create an order, add `oneOrderPerKey: true` and the key makes one order only, with no end date. It needs your `idempotencyKey`.
+
+```typescript
+const { order } = await bloque.swap.polygon.create(params, {
+  idempotencyKey: 'payout-88',
+  oneOrderPerKey: true,
+});
+
+if (order.existing) {
+  // The order was already there: nothing new was created.
+}
+```
+
+| You send the key again with | You get |
+|---|---|
+| The same order, with the same rate or another one | The first order, with its first price and `existing: true` |
+| Another user, asset, medium, amount or destination | An error with code `E_ORDER_KEY_REUSED`. Nothing is created |
+| An order that failed | That failed order. To try again, use a new key |
+
+**Before you use a new key after `E_ORDER_KEY_REUSED`:** this error means the key already made an order. If you were repeating one whose answer you lost, that order exists: find it with `bloque.swap.listOrders()` first, or you may pay twice. It happens, for example, if you resolve a BRE-B key again and repeat with the new `resolutionId`.
+
+The source account, metadata and webhook address aren't compared: you get the first order as it was made.
+
+If an error's `next` is `look`, send the same order again with the same key: if it was created, you get that one. The destination has to be exactly the one you sent before. A key belongs to the login that sent it, so after changing an API key the same key counts as new.
+
 ## Support
 
 - **Documentation**: [docs.bloque.app/sdk](https://docs.bloque.app/sdk)
