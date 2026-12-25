@@ -15,11 +15,15 @@ export {
   toTosGatePasskeyRegistration,
 } from '@bloque/sdk-compliance';
 export type {
+  BloqueNoticeErrorCode,
   BloqueSDKConfig,
   ErrorNext,
+  NoticeHeaders,
   OperationApprovalOptions,
   OperationApprovalSummary,
   PendingApproval,
+  VerifiedNotice,
+  VerifyNoticeOptions,
   WaitForApprovalOptions,
   WithApprovalOptions,
 } from '@bloque/sdk-core';
@@ -40,6 +44,7 @@ export {
   BloqueInsufficientFundsError,
   BloqueNetworkError,
   BloqueNotFoundError,
+  BloqueNoticeError,
   BloquePasskeyRegistrationUnavailableError,
   BloqueRateLimitError,
   BloqueReturnUrlNotAllowedError,
@@ -50,6 +55,7 @@ export {
   BloqueVerificationRequiredError,
   OPERATION_APPROVAL_HEADER,
   OPERATION_APPROVAL_RETURN_URL_HEADER,
+  verifyNotice,
   withApproval,
 } from '@bloque/sdk-core';
 export type * from '@bloque/sdk-identity';

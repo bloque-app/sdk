@@ -73,6 +73,33 @@ export async function pay(
 }
 ```
 
+## Notices
+
+`verifyNotice` checks a notice sent to your `webhook_url`. Give it the body exactly as received (not the parsed object), the request's headers and your webhook secret, or `[newSecret, oldSecret]` while you change it.
+
+It throws `BloqueNoticeError` if there is no signature, if it doesn't match, or if the notice is more than 24 hours old by its own signed time. Some kinds carry no time (card transactions, settlements): `signedAt` is `undefined` and no age is checked. The same notice can arrive more than once, so store `id` and skip the ones you have handled.
+
+```typescript
+import { verifyNotice } from '@bloque/sdk';
+
+const handled = new Set<string>(); // use your database
+
+export async function POST(request: Request): Promise<Response> {
+  const notice = await verifyNotice(
+    await request.text(),
+    request.headers,
+    'your-webhook-secret',
+  ).catch(() => undefined);
+  if (!notice) return new Response('refused', { status: 401 });
+
+  if (!handled.has(notice.id)) {
+    handled.add(notice.id);
+    console.log(notice.event, notice.data);
+  }
+  return new Response('ok');
+}
+```
+
 ## Support
 
 - **Documentation**: [docs.bloque.app/sdk](https://docs.bloque.app/sdk)
