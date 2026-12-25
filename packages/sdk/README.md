@@ -43,12 +43,14 @@ Every error is a `BloqueError`, with `code`, `message`, `requestId`, the answer 
 
 | `next` | Means |
 |---|---|
-| `fix` | It won't work as it was sent. Nothing was done |
+| `fix` | It won't work as it was sent. This call did nothing |
 | `retry` | Send the same again, with the same key |
 | `approve` | The account owner has to approve |
 | `look` | Whether it was done is not known. Check before repeating |
 
 In a call that changes something, a timeout, a lost answer, a 5xx or a code the SDK doesn't know is `look`.
+
+`fix` speaks only of the call that failed. If an earlier one with the same key ended in `look`, that one is still open: check it before using a new key.
 
 ```typescript
 import { BloqueError, type SDK } from '@bloque/sdk';
@@ -80,7 +82,7 @@ export async function pay(
 It throws `BloqueNoticeError` if there is no signature, if it doesn't match, or if the notice is more than 24 hours old by its own signed time. Some kinds carry no time (card transactions, settlements): `signedAt` is `undefined` and no age is checked. The same notice can arrive more than once, so store `id` and skip the ones you have handled.
 
 ```typescript
-import { verifyNotice } from '@bloque/sdk';
+import { BloqueNoticeError, verifyNotice } from '@bloque/sdk';
 
 const handled = new Set<string>(); // use your database
 
@@ -89,7 +91,11 @@ export async function POST(request: Request): Promise<Response> {
     await request.text(),
     request.headers,
     'your-webhook-secret',
-  ).catch(() => undefined);
+  ).catch((error) => {
+    // Anything else, such as an empty secret, is a fault on your side.
+    if (error instanceof BloqueNoticeError) return undefined;
+    throw error;
+  });
   if (!notice) return new Response('refused', { status: 401 });
 
   if (!handled.has(notice.id)) {

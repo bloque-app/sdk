@@ -1,7 +1,9 @@
 /**
  * What to do after an error.
  *
- * - `fix`: it won't work as it was sent. Nothing was done.
+ * - `fix`: it won't work as it was sent. This call did nothing. If an earlier
+ *   one with the same key ended in `look`, that one is still open: check it
+ *   before using a new key.
  * - `retry`: send the same again, with the same key.
  * - `approve`: the account owner has to approve it.
  * - `look`: whether it was done is not known. Check before repeating.
